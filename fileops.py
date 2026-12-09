@@ -3,13 +3,20 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 Tags = Dict[str, List[str]]
 
 TAG_OUTTAKE = "outtakes"
+TAG_DELETE = "delete"
 OUTTAKES_DIRNAME = "OUTTAKES"
+DELETE_DIRNAME = "DELETE"
+# Tags that move a file: tag -> sub folder it is moved into by "Run tags".
+# A file can carry only one of them.
+TAG_FOLDERS = {TAG_OUTTAKE: OUTTAKES_DIRNAME, TAG_DELETE: DELETE_DIRNAME}
 RAW_DIRNAME = "RAW"
 RAW_EXTENSION = ".nef"
 
@@ -24,6 +31,25 @@ def file_hash(filepath: str) -> str:
         return sha1.hexdigest()
     except OSError:
         return ""
+
+
+def open_in_file_browser(path: str):
+    """Show a folder in the system file browser (raises OSError if that fails)."""
+    if sys.platform == "win32":
+        os.startfile(path)  # Explorer
+        return
+    command = ["open", path] if sys.platform == "darwin" else ["xdg-open", path]
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        # The PyInstaller executable points LD_LIBRARY_PATH at its bundled libraries,
+        # which can break the system file manager: give it the original value back.
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
+    subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # ---------- tags ----------
@@ -50,18 +76,22 @@ def save_tags(path: str, tags: Tags):
         json.dump({k: v for k, v in tags.items() if v}, f, indent=2)
 
 
-def toggle_tag(tags: Tags, filenames: List[str], filename: str, tag: str) -> List[str]:
+def toggle_tag(tags: Tags, filenames: List[str], filename: str, tag: str,
+               replaces: Iterable[str] = ()) -> List[str]:
     """Toggle `tag` on `filename` and on every file sharing its base name
-    (so IMG_1.jpg and IMG_1.NEF are tagged together).
+    (so IMG_1.jpg and IMG_1.NEF are tagged together). When the tag is added,
+    the tags in `replaces` are removed from the group.
     Returns the names of all files that belong to the group."""
     base = os.path.splitext(filename)[0]
     add = tag not in tags.get(filename, [])
     group = [f for f in filenames if os.path.splitext(f)[0] == base]
     for fname in group:
         file_tags = tags.setdefault(fname, [])
-        if add and tag not in file_tags:
-            file_tags.append(tag)
-        elif not add and tag in file_tags:
+        if add:
+            file_tags[:] = [t for t in file_tags if t not in replaces]
+            if tag not in file_tags:
+                file_tags.append(tag)
+        elif tag in file_tags:
             file_tags.remove(tag)
         if not file_tags:
             del tags[fname]
@@ -120,22 +150,34 @@ def move_verified(src: str, dst: str) -> bool:
     return False
 
 
-def move_outtakes(folder: str, tags: Tags) -> MoveReport:
-    """Move every file tagged as outtake into folder/OUTTAKES, verified by hash.
+def _untag(tags: Tags, name: str, tag: str):
+    file_tags = tags.get(name, [])
+    if tag in file_tags:
+        file_tags.remove(tag)
+    if not file_tags:
+        tags.pop(name, None)
+
+
+def tagged_files(tags: Tags, tag: str) -> List[str]:
+    return sorted(f for f, t in tags.items() if tag in t)
+
+
+def move_tagged(folder: str, tags: Tags, tag: str) -> MoveReport:
+    """Move every file carrying `tag` into its folder from TAG_FOLDERS, verified by hash.
     Tags of moved and missing files are removed from `tags`; files that could
     not be moved keep their tag so they can be retried."""
     report = MoveReport()
-    to_move = sorted(f for f, t in tags.items() if TAG_OUTTAKE in t)
+    to_move = tagged_files(tags, tag)
     if not to_move:
         return report
-    target = os.path.join(folder, OUTTAKES_DIRNAME)
+    target = os.path.join(folder, TAG_FOLDERS[tag])
     os.makedirs(target, exist_ok=True)
     for name in to_move:
         src = os.path.join(folder, name)
         dst = os.path.join(target, name)
         if not os.path.isfile(src):
             report.missing.append(name)
-            tags.pop(name, None)
+            _untag(tags, name, tag)
             continue
         if os.path.lexists(dst):
             report.existing.append(name)
@@ -143,12 +185,16 @@ def move_outtakes(folder: str, tags: Tags) -> MoveReport:
         try:
             if move_verified(src, dst):
                 report.moved.append(name)
-                tags.pop(name, None)
+                _untag(tags, name, tag)
             else:
                 report.mismatch.append(name)
         except OSError as e:
             report.errors.append((name, str(e)))
     return report
+
+
+def move_outtakes(folder: str, tags: Tags) -> MoveReport:
+    return move_tagged(folder, tags, TAG_OUTTAKE)
 
 
 def raw_files(folder: str) -> List[str]:

@@ -3,7 +3,7 @@ import os
 import pytest
 
 import fileops
-from fileops import TAG_OUTTAKE
+from fileops import TAG_DELETE, TAG_OUTTAKE
 
 
 def write(path, content=b"data"):
@@ -188,3 +188,67 @@ def test_viewable_index_only_raw_files():
 
 def test_viewable_index_raw_at_start():
     assert fileops.viewable_index(["a.nef", "a.jpg"], 0, -1) == 1
+
+
+
+# ---------- delete tag ----------
+
+def test_toggle_tag_replaces_other_move_tag():
+    tags = {"IMG_1.jpg": [TAG_OUTTAKE, "keep"], "IMG_1.NEF": [TAG_OUTTAKE]}
+    files = ["IMG_1.jpg", "IMG_1.NEF"]
+    fileops.toggle_tag(tags, files, "IMG_1.jpg", TAG_DELETE, replaces=[TAG_OUTTAKE])
+    assert tags == {"IMG_1.jpg": ["keep", TAG_DELETE], "IMG_1.NEF": [TAG_DELETE]}
+
+
+def test_move_tagged_delete_goes_to_delete_folder(tmp_path):
+    folder = str(tmp_path)
+    write(os.path.join(folder, "a.jpg"))
+    write(os.path.join(folder, "b.jpg"))
+    tags = {"a.jpg": [TAG_DELETE], "b.jpg": [TAG_OUTTAKE]}
+
+    report = fileops.move_tagged(folder, tags, TAG_DELETE)
+
+    assert report.moved == ["a.jpg"]
+    assert os.listdir(os.path.join(folder, "DELETE")) == ["a.jpg"]
+    assert tags == {"b.jpg": [TAG_OUTTAKE]}
+    assert not os.path.exists(os.path.join(folder, "OUTTAKES"))
+
+
+def test_move_tagged_removes_only_its_own_tag(tmp_path):
+    folder = str(tmp_path)
+    write(os.path.join(folder, "a.jpg"))
+    tags = {"a.jpg": [TAG_DELETE, "other"]}
+    fileops.move_tagged(folder, tags, TAG_DELETE)
+    assert tags == {"a.jpg": ["other"]}
+
+
+
+# ---------- file browser ----------
+
+@pytest.fixture
+def popen_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(fileops.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    return calls
+
+
+def test_open_in_file_browser_linux(monkeypatch, popen_calls):
+    monkeypatch.setattr(fileops.sys, "platform", "linux")
+    fileops.open_in_file_browser("/photos")
+    assert popen_calls[0][0] == ["xdg-open", "/photos"]
+
+
+def test_open_in_file_browser_macos(monkeypatch, popen_calls):
+    monkeypatch.setattr(fileops.sys, "platform", "darwin")
+    fileops.open_in_file_browser("/photos")
+    assert popen_calls[0][0] == ["open", "/photos"]
+
+
+def test_open_in_file_browser_restores_library_path_when_frozen(monkeypatch, popen_calls):
+    monkeypatch.setattr(fileops.sys, "platform", "linux")
+    monkeypatch.setattr(fileops.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEIxyz")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/local/lib")
+    fileops.open_in_file_browser("/photos")
+    env = popen_calls[0][1]["env"]
+    assert env["LD_LIBRARY_PATH"] == "/usr/local/lib" and "LD_LIBRARY_PATH_ORIG" not in env

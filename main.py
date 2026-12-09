@@ -79,6 +79,8 @@ class ImageBrowserApp:
     MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
     SEEK_STEP_SECONDS = 5
     TAG_OUTTAKE = fileops.TAG_OUTTAKE
+    TAG_DELETE = fileops.TAG_DELETE
+    TAG_COLORS = {fileops.TAG_OUTTAKE: "dark orange", fileops.TAG_DELETE: "red3"}
     TAGS_FILENAME = ".image_tags.json"
 
     def __init__(self, root: tk.Tk):
@@ -103,7 +105,8 @@ class ImageBrowserApp:
         self._setup_ui()
         self._setup_workspace_screen()
         # Bind specifically to the listbox so it catches the event first
-        self.image_listbox.bind('1', self.tag_as_outtake)
+        self.image_listbox.bind('1', lambda e: self.toggle_tag(self.TAG_OUTTAKE))
+        self.image_listbox.bind('2', lambda e: self.toggle_tag(self.TAG_DELETE))
         self.image_listbox.bind('<space>', self.toggle_pause)
         self.image_listbox.bind('<Left>', lambda e: self.seek_relative(-self.SEEK_STEP_SECONDS))
         self.image_listbox.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
@@ -130,7 +133,7 @@ class ImageBrowserApp:
 
         # Legend
         legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
-                       " * tag images/videos with key [1]\n * move to OUTTAKES via actions\n"
+                       " * tag with [1] outtake, [2] delete\n * Actions -> Run tags moves them\n   to OUTTAKES / DELETE\n"
                        "videos\n * [space] play / pause\n * [←] / [→] seek 5 s")
         bottom_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
         bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
@@ -187,16 +190,20 @@ class ImageBrowserApp:
         file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=file_menu)
         file_menu.add_command(label="Workspaces…", command=self.show_workspace_screen)
-        file_menu.add_command(label="Open Folder", command=self.open_folder)
+        file_menu.add_command(label="Open Folder…", command=self.open_folder)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.quit)
 
         action_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Actions", menu=action_menu)
+        action_menu.add_command(label="Run tags", command=self.run_tags)
         action_menu.add_command(label="Move to OUTTAKES", command=self.move_outtakes)
         action_menu.add_command(label="Move all raw images to dir RAW", command=self.move_all_nef_to_raw_dir)
         action_menu.add_separator()
         action_menu.add_command(label="Remove all tags", command=self.remove_all_tags)
+
+        # top level item: shows the current folder in the system file browser
+        menubar.add_command(label="Open folder", command=self.show_in_file_browser)
 
     # ---------- workspace screen ----------
 
@@ -332,15 +339,20 @@ class ImageBrowserApp:
             self.log("No supported image or video files found.", "warning")
             return
         self.filenames = files
-        for file in files:
+        for i, file in enumerate(files):
             self.image_listbox.insert(tk.END, self.get_display_name(file))
+            self._color_item(i, file)
 
     def get_display_name(self, filename: str) -> str:
         if filename in self.tags and self.tags[filename]:
             return f"{filename} [{', '.join(self.tags[filename])}]"
         return filename
 
-    def tag_as_outtake(self, event=None):
+    def _color_item(self, index: int, filename: str):
+        color = next((self.TAG_COLORS[t] for t in self.tags.get(filename, []) if t in self.TAG_COLORS), "")
+        self.image_listbox.itemconfig(index, fg=color)
+
+    def toggle_tag(self, tag: str):
         selection = self.image_listbox.curselection()
         if not selection:
             return "break"
@@ -349,7 +361,9 @@ class ImageBrowserApp:
         filename = self.filenames[original_idx]
 
         # Tag/untag the whole group sharing the base name (e.g. JPG + NEF)
-        group = fileops.toggle_tag(self.tags, self.filenames, filename, self.TAG_OUTTAKE)
+        # A file can only go to one folder, so a move tag replaces the others
+        others = [t for t in fileops.TAG_FOLDERS if t != tag]
+        group = fileops.toggle_tag(self.tags, self.filenames, filename, tag, replaces=others)
         self.save_tags()
 
         # Update the UI for all affected sister files
@@ -373,6 +387,7 @@ class ImageBrowserApp:
         try:
             self.image_listbox.delete(index)
             self.image_listbox.insert(index, self.get_display_name(filename))
+            self._color_item(index, filename)
             
             # Resync everything: Selection, Active Cursor, and the Anchor
             self.image_listbox.selection_set(index)
@@ -544,6 +559,15 @@ class ImageBrowserApp:
             self.player = None
         self.root.quit()
 
+    def show_in_file_browser(self):
+        if not self.current_folder:
+            self.log("Please open a folder first.", "warning")
+            return
+        try:
+            fileops.open_in_file_browser(self.current_folder)
+        except OSError as e:
+            self.log(f"Could not open the file browser: {e}", "error")
+
     def _refresh_after_move(self):
         self.load_images()
         self.last_idx = -1
@@ -563,28 +587,40 @@ class ImageBrowserApp:
             self.log(f"{action}: {name}: {error}", "error")
 
     def move_outtakes(self):
+        self._move_tagged_files("Move to OUTTAKES", [self.TAG_OUTTAKE])
+
+    def run_tags(self):
+        """Move every tagged file into the folder of its tag (OUTTAKES, DELETE)."""
+        self._move_tagged_files("Run tags", list(fileops.TAG_FOLDERS))
+
+    def _move_tagged_files(self, action: str, tag_list: List[str]):
         if not self.current_folder:
             self.log("Please open a folder first.", "warning")
             return
 
-        if not any(self.TAG_OUTTAKE in t for t in self.tags.values()):
-            self.log("Move to OUTTAKES: no files are currently tagged as outtakes.")
+        pending = [t for t in tag_list if fileops.tagged_files(self.tags, t)]
+        if not pending:
+            self.log(f"{action}: no files are currently tagged as {' or '.join(tag_list)}.")
             return
 
         self.show_placeholder()  # releases a video that may be playing
         try:
-            report = fileops.move_outtakes(self.current_folder, self.tags)
-        except OSError as e:
-            self.log(f"Move to OUTTAKES failed: {e}", "error")
-            return
+            for tag in pending:
+                target_dir = fileops.TAG_FOLDERS[tag]
+                step = f"Move to {target_dir}"
+                try:
+                    report = fileops.move_tagged(self.current_folder, self.tags, tag)
+                except OSError as e:
+                    self.log(f"{step} failed: {e}", "error")
+                    continue
+                self.log(f"{step}: {len(report.moved)} file(s) moved and verified (SHA-1).")
+                self._log_move_problems(step, report, target_dir)
+                if report.failed:
+                    self.log(f"{len(report.failed)} file(s) stay tagged as {tag}, "
+                             f"fix the problem and run again.", "warning")
         finally:
             self.save_tags()  # tags of moved files are gone, failed ones keep theirs
             self._refresh_after_move()
-
-        self.log(f"Move to OUTTAKES: {len(report.moved)} file(s) moved and verified (SHA-1).")
-        self._log_move_problems("Move to OUTTAKES", report, fileops.OUTTAKES_DIRNAME)
-        if report.failed:
-            self.log(f"{len(report.failed)} file(s) stay tagged, fix the problem and move again.", "warning")
 
     def move_all_nef_to_raw_dir(self):
         if not self.current_folder:

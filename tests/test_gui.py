@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 import main
-from fileops import TAG_OUTTAKE
+from fileops import TAG_DELETE, TAG_OUTTAKE
 
 # Same as main.py's __main__: the ibus XIM bridge can crash Tk on startup.
 os.environ["XMODIFIERS"] = "@im=none"
@@ -114,7 +114,7 @@ def test_arrow_down_and_up_skip_raw_files(app, folder):
 def test_tagging_marks_jpg_and_raw_and_keeps_selection(app, folder):
     app.open_workspace(str(folder))
     select(app, 2)                         # IMG_2.jpg
-    app.tag_as_outtake()
+    app.toggle_tag(TAG_OUTTAKE)
 
     assert app.tags == {"IMG_2.jpg": [TAG_OUTTAKE], "IMG_2.NEF": [TAG_OUTTAKE]}
     assert app.image_listbox.get(2) == "IMG_2.jpg [outtakes]"
@@ -122,7 +122,7 @@ def test_tagging_marks_jpg_and_raw_and_keeps_selection(app, folder):
     assert app.filenames[2] == "IMG_2.jpg"  # display text does not leak into names
     assert selected(app) == "IMG_2.jpg"
 
-    app.tag_as_outtake()                   # pressing [1] again removes the tag
+    app.toggle_tag(TAG_OUTTAKE)                   # pressing [1] again removes the tag
     assert app.tags == {}
     assert app.image_listbox.get(2) == "IMG_2.jpg"
 
@@ -130,7 +130,7 @@ def test_tagging_marks_jpg_and_raw_and_keeps_selection(app, folder):
 def test_tags_survive_reopening_the_folder(app, folder):
     app.open_workspace(str(folder))
     select(app, 5)                         # photo [edit].jpg
-    app.tag_as_outtake()
+    app.toggle_tag(TAG_OUTTAKE)
     app.open_workspace(str(folder))
     assert app.image_listbox.get(5) == "photo [edit].jpg [outtakes]"
 
@@ -143,7 +143,7 @@ def test_move_outtakes_moves_files_and_refreshes_list(app, folder):
     app.open_workspace(str(folder))
     for name in ["IMG_1.jpg", "IMG_3.jpg", "photo [edit].jpg"]:
         select(app, app.filenames.index(name))
-        app.tag_as_outtake()
+        app.toggle_tag(TAG_OUTTAKE)
 
     app.move_outtakes()
 
@@ -176,7 +176,7 @@ def test_move_raw_files(app, folder):
 
 def test_remove_all_tags(app, folder):
     app.open_workspace(str(folder))
-    app.tag_as_outtake()
+    app.toggle_tag(TAG_OUTTAKE)
     app.remove_all_tags()
     assert app.tags == {}
     assert not any("[outtakes]" in e for e in app.image_listbox.get(0, tk.END))
@@ -188,3 +188,91 @@ def test_actions_need_an_open_folder(app):
     app.move_all_nef_to_raw_dir()
     app.remove_all_tags()
     assert console(app).count("Please open a folder first.") == 3
+
+
+# ---------- delete tag and "Run tags" ----------
+
+def press(app, key):
+    """Send a key press to the file list, like the user does."""
+    app.image_listbox.focus_force()
+    app.image_listbox.update()
+    app.image_listbox.event_generate(f"<KeyPress-{key}>")
+    app.image_listbox.update()
+
+
+def test_keys_1_and_2_tag_outtake_and_delete(app, folder):
+    app.open_workspace(str(folder))
+    select(app, 2)                         # IMG_2.jpg
+    press(app, "2")
+    assert app.tags == {"IMG_2.jpg": [TAG_DELETE], "IMG_2.NEF": [TAG_DELETE]}
+    assert app.image_listbox.get(3) == "IMG_2.NEF [delete]"
+    assert app.image_listbox.itemcget(2, "fg") == app.TAG_COLORS[TAG_DELETE]
+
+    press(app, "1")                        # switching to outtake replaces delete
+    assert app.tags == {"IMG_2.jpg": [TAG_OUTTAKE], "IMG_2.NEF": [TAG_OUTTAKE]}
+    assert app.image_listbox.itemcget(2, "fg") == app.TAG_COLORS[TAG_OUTTAKE]
+
+    press(app, "1")                        # and pressing it again removes it
+    assert app.tags == {}
+    assert app.image_listbox.itemcget(2, "fg") == ""
+    assert selected(app) == "IMG_2.jpg"
+
+
+def test_run_tags_moves_outtakes_and_deletes(app, folder):
+    app.open_workspace(str(folder))
+    select(app, 0)                         # IMG_1.jpg (+ NEF)
+    app.toggle_tag(TAG_DELETE)
+    select(app, 4)                         # IMG_3.jpg
+    app.toggle_tag(TAG_OUTTAKE)
+
+    app.run_tags()
+
+    assert sorted(os.listdir(folder / "DELETE")) == ["IMG_1.NEF", "IMG_1.jpg"]
+    assert sorted(os.listdir(folder / "OUTTAKES")) == ["IMG_3.jpg"]
+    assert app.filenames == ["IMG_2.jpg", "IMG_2.NEF", "photo [edit].jpg"]
+    assert app.tags == {}
+    text = console(app)
+    assert "Move to DELETE: 2 file(s) moved" in text
+    assert "Move to OUTTAKES: 1 file(s) moved" in text
+
+
+def test_move_outtakes_leaves_delete_tags_alone(app, folder):
+    app.open_workspace(str(folder))
+    app.toggle_tag(TAG_DELETE)             # IMG_1.jpg (+ NEF)
+    app.move_outtakes()
+    assert not (folder / "DELETE").exists()
+    assert app.tags == {"IMG_1.jpg": [TAG_DELETE], "IMG_1.NEF": [TAG_DELETE]}
+
+
+def test_run_tags_without_tags(app, folder):
+    app.open_workspace(str(folder))
+    app.run_tags()
+    assert "Run tags: no files are currently tagged" in console(app)
+
+
+
+# ---------- "Open folder" menu ----------
+
+def test_open_folder_menu_opens_current_folder(app, folder, monkeypatch):
+    opened = []
+    monkeypatch.setattr(main.fileops, "open_in_file_browser", opened.append)
+    menubar = app.root.nametowidget(app.root.cget("menu"))
+    labels = [menubar.entrycget(i, "label") if menubar.type(i) != "tearoff" else None
+              for i in range(menubar.index("end") + 1)]
+    assert "Open folder" in labels
+
+    menubar.invoke(labels.index("Open folder"))
+    assert opened == [] and "Please open a folder first." in console(app)
+
+    app.open_workspace(str(folder))
+    menubar.invoke(labels.index("Open folder"))
+    assert opened == [str(folder)]
+
+
+def test_open_folder_reports_errors(app, folder, monkeypatch):
+    def fail(path):
+        raise FileNotFoundError("xdg-open not found")
+    monkeypatch.setattr(main.fileops, "open_in_file_browser", fail)
+    app.open_workspace(str(folder))
+    app.show_in_file_browser()
+    assert "Could not open the file browser: xdg-open not found" in console(app)

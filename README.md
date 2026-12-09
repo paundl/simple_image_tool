@@ -9,9 +9,13 @@
 * select outtakes and move to OUTTAKES folder
   * select a fodler with images (File -> Open Folder)
   * Navigate images with arrow keys
-  * Tag outtake images with key [1]
-  * Move outtake images to folder OUTTAKES (Actions -> Move to OUTTAKES)
-  * Hash check for moved files before deleting the originals 
+  * Tag outtake images with key [1], images to delete with key [2] (press again to untag)
+  * a JPG and its RAW (same name) are tagged together; a file has either tag, not both
+  * Actions -> Run tags: outtakes go to folder OUTTAKES, delete-tagged files to folder DELETE
+    (nothing is actually deleted, empty DELETE yourself)
+  * Actions -> Move to OUTTAKES moves only the outtakes
+  * Hash check for moved files before deleting the originals
+  * a file already in the target folder is never overwritten; it is skipped and stays tagged
 * videos (mp4, mov, mkv, avi, webm, mts, ...) are listed next to images
   * played inside the app: [space] play/pause, [←]/[→] seek 5 s, seek bar below the video
   * tagged and moved to OUTTAKES the same way as images

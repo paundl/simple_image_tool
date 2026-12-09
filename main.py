@@ -745,5 +745,11 @@ if __name__ == "__main__":
         # misbehaves. The app has no text input that needs an input method, so turn XIM off.
         os.environ["XMODIFIERS"] = "@im=none"
     root = tk.Tk()
+    # Window/taskbar icon; in the executable the assets folder is unpacked to sys._MEIPASS
+    base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    try:
+        root.iconphoto(True, tk.PhotoImage(file=os.path.join(base_dir, 'assets', 'icon.png')))
+    except tk.TclError:
+        pass  # missing icon is not worth failing over
     app = ImageBrowserApp(root)
     root.mainloop()

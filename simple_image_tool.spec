@@ -15,7 +15,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=binaries,
-    datas=[],
+    datas=[('assets/icon.png', 'assets')],  # window icon, loaded at runtime
     hiddenimports=['PIL._tkinter_finder'],  # needed by ImageTk, PyInstaller misses it
     hookspath=[],
     hooksconfig={},
@@ -45,4 +45,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='assets/icon.ico',  # file icon of the .exe (ignored on Linux)
 )

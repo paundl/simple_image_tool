@@ -6,6 +6,7 @@ from PIL import Image, ImageTk, ImageOps
 import json
 from typing import List, Dict
 import hashlib
+import time
 
 try:
     import mpv  # python-mpv, needs libmpv installed on the system
@@ -83,7 +84,11 @@ class ImageBrowserApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Image Browser")
-        self.root.geometry("1000x600")
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        win_w, win_h = int(screen_w * 0.75), int(screen_h * 0.75)
+        pos_x, pos_y = (screen_w - win_w) // 2, (screen_h - win_h) // 2
+        self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
 
         self.current_folder = ""
         self.tags: Dict[str, List[str]] = {}
@@ -109,7 +114,8 @@ class ImageBrowserApp:
         self._create_menu()
 
         # Not packed yet: the workspace screen is shown first
-        self.paned_window = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, sashrelief=tk.RAISED)
+        self.browser_frame = tk.Frame(self.root)
+        self.paned_window = tk.PanedWindow(self.browser_frame, orient=tk.HORIZONTAL, sashrelief=tk.RAISED)
 
         # Left Column - Listbox
         self.left_frame = tk.Frame(self.paned_window, width=300)
@@ -125,10 +131,28 @@ class ImageBrowserApp:
         legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
                        " * tag images/videos with key [1]\n * move to OUTTAKES via actions\n"
                        "videos\n * [space] play / pause\n * [←] / [→] seek 5 s")
-        self.legend_label = tk.Label(self.left_frame, text=legend_text, justify=tk.LEFT,
-                                     anchor="w", font=("TkDefaultFont", 8, "italic"),
+        bottom_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
+        bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.legend_label = tk.Label(bottom_bar, text=legend_text, justify=tk.LEFT,
+                                     anchor="nw", font=("TkDefaultFont", 8, "italic"),
                                      padx=5, pady=5)
-        self.legend_label.pack(side=tk.BOTTOM, fill=tk.X)
+        self.legend_label.pack(side=tk.LEFT, fill=tk.Y)
+
+        # Console - output of actions
+        console_frame = tk.Frame(bottom_bar)
+        console_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        console_scroll = tk.Scrollbar(console_frame)
+        console_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.console = tk.Text(console_frame, height=8, wrap=tk.WORD, state=tk.DISABLED,
+                               takefocus=0, bg="black", fg="gray85",
+                               font=("TkFixedFont", 9), yscrollcommand=console_scroll.set)
+        self.console.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        console_scroll.config(command=self.console.yview)
+        self.console.tag_configure("warning", foreground="orange")
+        self.console.tag_configure("error", foreground="tomato")
+        self.console.tag_configure("time", foreground="gray50")
+
+        self.paned_window.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         # Right Column - Preview
         self.right_frame = tk.Frame(self.paned_window, bg="gray")
@@ -206,7 +230,7 @@ class ImageBrowserApp:
 
     def show_workspace_screen(self):
         self.show_placeholder()  # stops a playing video
-        self.paned_window.pack_forget()
+        self.browser_frame.pack_forget()
         self.root.title("Image Browser - Workspaces")
         self._refresh_workspace_list()
         self.workspace_screen.pack(fill=tk.BOTH, expand=True)
@@ -266,7 +290,7 @@ class ImageBrowserApp:
         folder_path = os.path.normpath(folder_path)
         self.workspaces.touch(folder_path)
         self.workspace_screen.pack_forget()
-        self.paned_window.pack(fill=tk.BOTH, expand=True)
+        self.browser_frame.pack(fill=tk.BOTH, expand=True)
         self.show_placeholder()
         self.last_idx = -1
         self.current_folder = folder_path
@@ -295,7 +319,7 @@ class ImageBrowserApp:
             with open(self.tags_file, 'w') as f:
                 json.dump(self.tags, f, indent=2)
         except Exception as e:
-            messagebox.showerror("Error", f"Could not save tags: {e}")
+            self.log(f"Could not save tags: {e}", "error")
 
     def load_images(self):
         self.image_listbox.delete(0, tk.END)
@@ -304,12 +328,12 @@ class ImageBrowserApp:
                      if f.lower().endswith(self.MEDIA_EXTENSIONS)]
             files.sort(key=str.casefold)
             if not files:
-                messagebox.showinfo("No Media", "No supported image or video files found.")
+                self.log("No supported image or video files found.", "warning")
                 return
             for file in files:
                 self.image_listbox.insert(tk.END, self.get_display_name(file))
         except Exception as e:
-            messagebox.showerror("Error", f"Could not load images: {e}")
+            self.log(f"Could not load images: {e}", "error")
 
     def get_display_name(self, filename: str) -> str:
         if filename in self.tags and self.tags[filename]:
@@ -536,6 +560,14 @@ class ImageBrowserApp:
             self.play_button.config(text="Play" if self.player.pause else "Pause")
         self.root.after(200, self._poll_video)
 
+    def log(self, message: str, level: str = "info"):
+        """Append a line to the console panel (level: info, warning, error)."""
+        self.console.config(state=tk.NORMAL)
+        self.console.insert(tk.END, time.strftime("%H:%M:%S "), "time")
+        self.console.insert(tk.END, message.rstrip() + "\n", level)
+        self.console.config(state=tk.DISABLED)
+        self.console.see(tk.END)
+
     def quit(self):
         if self.player is not None:
             self.player.terminate()
@@ -558,14 +590,14 @@ class ImageBrowserApp:
 
     def move_outtakes(self):
         if not self.current_folder:
-            messagebox.showwarning("No Folder", "Please open a folder first.")
+            self.log("Please open a folder first.", "warning")
             return
 
         files_to_move = [fname for fname, f_tags in self.tags.items() 
                          if self.TAG_OUTTAKE in f_tags]
 
         if not files_to_move:
-            messagebox.showinfo("No Outtakes", "No files are currently tagged as outtakes.")
+            self.log("Move to OUTTAKES: no files are currently tagged as outtakes.")
             return
 
         outtakes_dir = os.path.join(self.current_folder, "OUTTAKES")
@@ -610,27 +642,19 @@ class ImageBrowserApp:
             self.last_idx = -1
             self.show_placeholder()
             
-            summary = (
-                f"Files processed: {processed_count}\n"
-                f"Integrity check (SHA-1):\n"
-                f"  - Verified & Deleted original: {hash_matches}\n"
-                f"  - Mismatches (Original kept): {hash_mismatches}\n\n"
-                f"All local tags have been cleared."
-            )
-            
+            self.log(f"Move to OUTTAKES: {processed_count} file(s) processed, "
+                     f"{hash_matches} verified (SHA-1) and original deleted, "
+                     f"{hash_mismatches} mismatch(es). All local tags have been cleared.")
             if hash_mismatches > 0:
-                messagebox.showwarning("Integrity Warning", 
-                                     f"Warning: {hash_mismatches} files failed verification. "
-                                     f"The originals were NOT deleted for safety.\n\n{summary}")
-            else:
-                messagebox.showinfo("Operation Complete", summary)
+                self.log(f"{hash_mismatches} file(s) failed verification. "
+                         f"The originals were NOT deleted for safety.", "warning")
 
         except Exception as e:
-            messagebox.showerror("Error", f"An error occurred: {e}")
+            self.log(f"Move to OUTTAKES failed: {e}", "error")
 
     def move_all_nef_to_raw_dir(self):
         if not self.current_folder:
-            messagebox.showwarning("No Folder", "Please open a folder first.")
+            self.log("Please open a folder first.", "warning")
             return
 
         try:
@@ -639,11 +663,11 @@ class ImageBrowserApp:
                 if os.path.isfile(os.path.join(self.current_folder, f)) and f.lower().endswith(".nef")
             ]
         except Exception as e:
-            messagebox.showerror("Error", f"Could not scan folder: {e}")
+            self.log(f"Could not scan folder: {e}", "error")
             return
 
         if not nef_files:
-            messagebox.showinfo("No RAW", "No NEF files found in this folder.")
+            self.log("Move RAW: no NEF files found in this folder.")
             return
 
         confirm = messagebox.askyesno(
@@ -672,17 +696,17 @@ class ImageBrowserApp:
             self.last_idx = -1
             self.show_placeholder()
 
-            messagebox.showinfo("Operation Complete", f"Moved {moved_count} NEF file(s) to RAW.")
+            self.log(f"Move RAW: moved {moved_count} NEF file(s) to {raw_dir}.")
         except Exception as e:
-            messagebox.showerror("Error", f"An error occurred: {e}")
+            self.log(f"Move RAW failed: {e}", "error")
 
     def remove_all_tags(self):
         if not self.current_folder:
-            messagebox.showwarning("No Folder", "Please open a folder first.")
+            self.log("Please open a folder first.", "warning")
             return
 
         if not self.tags:
-            messagebox.showinfo("No Tags", "There are no tags to remove.")
+            self.log("Remove all tags: there are no tags to remove.")
             return
 
         confirm = messagebox.askyesno(
@@ -692,11 +716,13 @@ class ImageBrowserApp:
         if not confirm:
             return
 
+        count = len(self.tags)
         self.tags = {}
         self.save_tags()
         self.load_images()
         self.last_idx = -1
         self.show_placeholder()
+        self.log(f"Remove all tags: removed tags from {count} file(s).")
 
 if __name__ == "__main__":
     if os.name == "posix":

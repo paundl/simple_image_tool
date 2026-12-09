@@ -24,6 +24,53 @@ def format_time(seconds) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def config_dir() -> str:
+    base = os.environ.get("APPDATA") if os.name == "nt" else None
+    base = base or os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "simple_image_tool")
+
+
+class WorkspaceStore:
+    """Remembered workspace folders, most recently opened first."""
+
+    def __init__(self, path: str = ""):
+        self.path = path or os.path.join(config_dir(), "workspaces.json")
+        self.folders: List[str] = []
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, 'r') as f:
+                data = json.load(f)
+            self.folders = [p for p in data.get("workspaces", []) if isinstance(p, str)]
+        except FileNotFoundError:
+            self.folders = []
+        except (OSError, ValueError) as e:
+            print(f"Error loading workspaces: {e}")
+            self.folders = []
+
+    def save(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, 'w') as f:
+                json.dump({"workspaces": self.folders}, f, indent=2)
+        except OSError as e:
+            messagebox.showerror("Error", f"Could not save workspace list: {e}")
+
+    def touch(self, folder: str):
+        """Add a folder (or move it) to the top of the list."""
+        folder = os.path.normpath(folder)
+        if folder in self.folders:
+            self.folders.remove(folder)
+        self.folders.insert(0, folder)
+        self.save()
+
+    def remove(self, folder: str):
+        if folder in self.folders:
+            self.folders.remove(folder)
+            self.save()
+
+
 class ImageBrowserApp:
     IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.nef')
     VIDEO_EXTENSIONS = ('.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts',
@@ -46,7 +93,9 @@ class ImageBrowserApp:
         self.player = None          # created lazily on the first video
         self.video_active = False   # True while the video panel is shown
         self.seek_dragging = False
+        self.workspaces = WorkspaceStore()
         self._setup_ui()
+        self._setup_workspace_screen()
         # Bind specifically to the listbox so it catches the event first
         self.image_listbox.bind('1', self.tag_as_outtake)
         self.image_listbox.bind('<space>', self.toggle_pause)
@@ -54,12 +103,13 @@ class ImageBrowserApp:
         self.image_listbox.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self._poll_video()
+        self.show_workspace_screen()
 
     def _setup_ui(self):
         self._create_menu()
 
+        # Not packed yet: the workspace screen is shown first
         self.paned_window = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, sashrelief=tk.RAISED)
-        self.paned_window.pack(fill=tk.BOTH, expand=True)
 
         # Left Column - Listbox
         self.left_frame = tk.Frame(self.paned_window, width=300)
@@ -111,6 +161,7 @@ class ImageBrowserApp:
         self.root.config(menu=menubar)
         file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label="Workspaces…", command=self.show_workspace_screen)
         file_menu.add_command(label="Open Folder", command=self.open_folder)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.quit)
@@ -122,16 +173,113 @@ class ImageBrowserApp:
         action_menu.add_separator()
         action_menu.add_command(label="Remove all tags", command=self.remove_all_tags)
 
+    # ---------- workspace screen ----------
+
+    def _setup_workspace_screen(self):
+        self.workspace_screen = tk.Frame(self.root, padx=30, pady=20)
+        tk.Label(self.workspace_screen, text="Choose a workspace",
+                 font=("TkDefaultFont", 14, "bold"), anchor="w").pack(fill=tk.X)
+        tk.Label(self.workspace_screen, anchor="w", fg="gray30",
+                 text="Double-click or press Enter to open.   ✔ folder exists   ✘ folder not found"
+                 ).pack(fill=tk.X, pady=(0, 8))
+
+        buttons = tk.Frame(self.workspace_screen)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.ws_open_button = tk.Button(buttons, text="Open", width=10, command=self.open_selected_workspace)
+        self.ws_open_button.pack(side=tk.RIGHT)
+        tk.Button(buttons, text="Add folder…", command=self.open_folder).pack(side=tk.LEFT)
+        self.ws_remove_button = tk.Button(buttons, text="Remove from list", command=self.remove_selected_workspace)
+        self.ws_remove_button.pack(side=tk.LEFT, padx=8)
+
+        list_frame = tk.Frame(self.workspace_screen)
+        list_frame.pack(fill=tk.BOTH, expand=True)
+        self.ws_listbox = tk.Listbox(list_frame, font=("TkDefaultFont", 11), activestyle="none",
+                                     exportselection=False)
+        ws_scroll = tk.Scrollbar(list_frame, command=self.ws_listbox.yview)
+        ws_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.ws_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.ws_listbox.config(yscrollcommand=ws_scroll.set)
+        self.ws_listbox.bind('<Double-Button-1>', lambda e: self.open_selected_workspace())
+        self.ws_listbox.bind('<Return>', lambda e: self.open_selected_workspace())
+        self.ws_listbox.bind('<Delete>', lambda e: self.remove_selected_workspace())
+        self.ws_listbox.bind('<<ListboxSelect>>', lambda e: self._update_workspace_buttons())
+
+    def show_workspace_screen(self):
+        self.show_placeholder()  # stops a playing video
+        self.paned_window.pack_forget()
+        self.root.title("Image Browser - Workspaces")
+        self._refresh_workspace_list()
+        self.workspace_screen.pack(fill=tk.BOTH, expand=True)
+        self.ws_listbox.focus_set()
+
+    def _refresh_workspace_list(self, select: int = 0):
+        self.ws_listbox.delete(0, tk.END)
+        if not self.workspaces.folders:
+            self.ws_listbox.insert(tk.END, "  No workspaces yet – click “Add folder…” to choose one.")
+            self.ws_listbox.itemconfig(0, fg="gray50", selectbackground="white", selectforeground="gray50")
+        for i, folder in enumerate(self.workspaces.folders):
+            exists = os.path.isdir(folder)
+            self.ws_listbox.insert(tk.END, f"  {'✔' if exists else '✘'}  {folder}")
+            self.ws_listbox.itemconfig(i, fg="dark green" if exists else "firebrick")
+        if self.workspaces.folders:
+            select = min(select, len(self.workspaces.folders) - 1)
+            self.ws_listbox.selection_set(select)
+            self.ws_listbox.activate(select)
+            self.ws_listbox.see(select)
+        self._update_workspace_buttons()
+
+    def _selected_workspace(self) -> str:
+        sel = self.ws_listbox.curselection()
+        if not sel or sel[0] >= len(self.workspaces.folders):
+            return ""
+        return self.workspaces.folders[sel[0]]
+
+    def _update_workspace_buttons(self):
+        folder = self._selected_workspace()
+        self.ws_remove_button.config(state=tk.NORMAL if folder else tk.DISABLED)
+        self.ws_open_button.config(state=tk.NORMAL if folder and os.path.isdir(folder) else tk.DISABLED)
+
+    def open_selected_workspace(self):
+        folder = self._selected_workspace()
+        if not folder:
+            return
+        if not os.path.isdir(folder):
+            messagebox.showwarning("Folder not found",
+                                   f"The folder no longer exists:\n{folder}\n\n"
+                                   "Remove it from the list or reconnect the drive.")
+            return
+        self.open_workspace(folder)
+
+    def remove_selected_workspace(self):
+        sel = self.ws_listbox.curselection()
+        folder = self._selected_workspace()
+        if folder:
+            self.workspaces.remove(folder)  # only forgets it, the folder itself is untouched
+            self._refresh_workspace_list(select=sel[0])
+
     def open_folder(self):
         folder_path = filedialog.askdirectory()
         if folder_path:
-            self.show_placeholder()
-            self.last_idx = -1
-            self.current_folder = folder_path
-            self.root.title(f"Image Browser - {self.current_folder}")
-            self.tags_file = os.path.join(folder_path, self.TAGS_FILENAME)
-            self.load_tags()
-            self.load_images()
+            self.open_workspace(folder_path)
+
+    def open_workspace(self, folder_path: str):
+        folder_path = os.path.normpath(folder_path)
+        self.workspaces.touch(folder_path)
+        self.workspace_screen.pack_forget()
+        self.paned_window.pack(fill=tk.BOTH, expand=True)
+        self.show_placeholder()
+        self.last_idx = -1
+        self.current_folder = folder_path
+        self.root.title(f"Image Browser - {self.current_folder}")
+        self.tags_file = os.path.join(folder_path, self.TAGS_FILENAME)
+        self.load_tags()
+        self.load_images()
+        if self.image_listbox.size():
+            # select the first item (skips RAW files like arrow navigation does)
+            self.image_listbox.selection_set(0)
+            self.image_listbox.activate(0)
+            self.on_image_select(None)
+        self.image_listbox.focus_set()
 
     def load_tags(self):
         self.tags = {}
@@ -551,6 +699,10 @@ class ImageBrowserApp:
         self.show_placeholder()
 
 if __name__ == "__main__":
+    if os.name == "posix":
+        # Tk crashes on startup ("X connection to :0 broken") when the ibus XIM bridge
+        # misbehaves. The app has no text input that needs an input method, so turn XIM off.
+        os.environ["XMODIFIERS"] = "@im=none"
     root = tk.Tk()
     app = ImageBrowserApp(root)
     root.mainloop()

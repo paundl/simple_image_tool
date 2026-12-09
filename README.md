@@ -1,6 +1,11 @@
 # AI generated image tool
 
 ## current feature set
+* workspaces
+  * on start a list of remembered workspace folders is shown (✔ exists / ✘ not found)
+  * open with double-click or Enter, add with "Add folder…", forget with "Remove from list" (the folder itself is not touched)
+  * back to the list via File -> Workspaces…
+  * stored in `~/.config/simple_image_tool/workspaces.json` (`%APPDATA%` on Windows)
 * select outtakes and move to OUTTAKES folder
   * select a fodler with images (File -> Open Folder)
   * Navigate images with arrow keys

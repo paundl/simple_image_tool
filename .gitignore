@@ -1,9 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
 
-
+# virtual environment
 .venv/
 
+# PyInstaller output
 build/
-
 dist/
 
+# IDE
 .idea/

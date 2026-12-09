@@ -7,9 +7,29 @@ import json
 from typing import List, Dict
 import hashlib
 
+try:
+    import mpv  # python-mpv, needs libmpv installed on the system
+    MPV_IMPORT_ERROR = None
+except (ImportError, OSError) as e:  # OSError if libmpv itself is missing
+    mpv = None
+    MPV_IMPORT_ERROR = e
+
+
+def format_time(seconds) -> str:
+    if seconds is None:
+        return "--:--"
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
 
 class ImageBrowserApp:
     IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.nef')
+    VIDEO_EXTENSIONS = ('.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts',
+                        '.mpg', '.mpeg', '.wmv', '.3gp')
+    MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
+    SEEK_STEP_SECONDS = 5
     TAG_OUTTAKE = "outtakes"
     TAGS_FILENAME = ".image_tags.json"
 
@@ -23,9 +43,17 @@ class ImageBrowserApp:
         self.tags_file = ""
         self.programmatic_selection = False
         self.last_idx = -1
+        self.player = None          # created lazily on the first video
+        self.video_active = False   # True while the video panel is shown
+        self.seek_dragging = False
         self._setup_ui()
         # Bind specifically to the listbox so it catches the event first
         self.image_listbox.bind('1', self.tag_as_outtake)
+        self.image_listbox.bind('<space>', self.toggle_pause)
+        self.image_listbox.bind('<Left>', lambda e: self.seek_relative(-self.SEEK_STEP_SECONDS))
+        self.image_listbox.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self._poll_video()
 
     def _setup_ui(self):
         self._create_menu()
@@ -44,7 +72,9 @@ class ImageBrowserApp:
         self.image_listbox.bind('<<ListboxSelect>>', self.on_image_select)
 
         # Legend
-        legend_text = "how to use\n * select folder with images\n * navigate wit arrow keys\n * tag images with key [1]\n * move to OUTTAKES via actions"
+        legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
+                       " * tag images/videos with key [1]\n * move to OUTTAKES via actions\n"
+                       "videos\n * [space] play / pause\n * [←] / [→] seek 5 s")
         self.legend_label = tk.Label(self.left_frame, text=legend_text, justify=tk.LEFT,
                                      anchor="w", font=("TkDefaultFont", 8, "italic"),
                                      padx=5, pady=5)
@@ -52,8 +82,26 @@ class ImageBrowserApp:
 
         # Right Column - Preview
         self.right_frame = tk.Frame(self.paned_window, bg="gray")
-        self.preview_label = tk.Label(self.right_frame, text="Select an image to preview", bg="gray", fg="white")
+        self.preview_label = tk.Label(self.right_frame, text="Select an image or video to preview", bg="gray", fg="white")
         self.preview_label.pack(fill=tk.BOTH, expand=True)
+
+        # Video panel (shown instead of preview_label while a video is selected)
+        self.video_panel = tk.Frame(self.right_frame, bg="black")
+        self.video_frame = tk.Frame(self.video_panel, bg="black")
+        self.video_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        controls = tk.Frame(self.video_panel)
+        controls.pack(side=tk.BOTTOM, fill=tk.X)
+        self.play_button = tk.Button(controls, text="Pause", width=6, takefocus=0,
+                                     command=self._on_play_button)
+        self.play_button.pack(side=tk.LEFT, padx=4, pady=2)
+        self.time_label = tk.Label(controls, text="--:-- / --:--", width=16)
+        self.time_label.pack(side=tk.RIGHT, padx=4)
+        self.seek_scale = tk.Scale(controls, orient=tk.HORIZONTAL, showvalue=0,
+                                   from_=0, to=1, resolution=0.1, takefocus=0)
+        self.seek_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        self.seek_scale.bind('<ButtonPress-1>', self._on_seek_press)
+        self.seek_scale.bind('<ButtonRelease-1>', self._on_seek_release)
 
         self.paned_window.add(self.left_frame, stretch="never")
         self.paned_window.add(self.right_frame, stretch="always")
@@ -65,7 +113,7 @@ class ImageBrowserApp:
         menubar.add_cascade(label="File", menu=file_menu)
         file_menu.add_command(label="Open Folder", command=self.open_folder)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.quit)
+        file_menu.add_command(label="Exit", command=self.quit)
 
         action_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Actions", menu=action_menu)
@@ -77,6 +125,8 @@ class ImageBrowserApp:
     def open_folder(self):
         folder_path = filedialog.askdirectory()
         if folder_path:
+            self.show_placeholder()
+            self.last_idx = -1
             self.current_folder = folder_path
             self.root.title(f"Image Browser - {self.current_folder}")
             self.tags_file = os.path.join(folder_path, self.TAGS_FILENAME)
@@ -103,10 +153,10 @@ class ImageBrowserApp:
         self.image_listbox.delete(0, tk.END)
         try:
             files = [f for f in os.listdir(self.current_folder)
-                     if f.lower().endswith(self.IMAGE_EXTENSIONS)]
+                     if f.lower().endswith(self.MEDIA_EXTENSIONS)]
             files.sort(key=str.casefold)
             if not files:
-                messagebox.showinfo("No Images", "No supported image files found.")
+                messagebox.showinfo("No Media", "No supported image or video files found.")
                 return
             for file in files:
                 self.image_listbox.insert(tk.END, self.get_display_name(file))
@@ -222,9 +272,20 @@ class ImageBrowserApp:
                 return
 
         self.last_idx = idx
-        self.show_preview(os.path.join(self.current_folder, filename))
+        filepath = os.path.join(self.current_folder, filename)
+        if filename.lower().endswith(self.VIDEO_EXTENSIONS):
+            self.show_video(filepath)
+        else:
+            self.show_preview(filepath)
+
+    # ---------- preview area ----------
+
+    def show_placeholder(self, text: str = "Select an image or video to preview"):
+        self._hide_video()
+        self.preview_label.config(image='', text=text)
 
     def show_preview(self, filepath: str):
+        self._hide_video()
         try:
             self.root.update_idletasks()  # Ensure dimensions are updated
             width = max(self.right_frame.winfo_width() - 20, 100)
@@ -239,6 +300,99 @@ class ImageBrowserApp:
             self.preview_label.config(image=self.tk_img, text="")
         except Exception as e:
             self.preview_label.config(image='', text=f"Error: {e}")
+
+    # ---------- video playback ----------
+
+    def _ensure_player(self) -> bool:
+        if self.player is not None:
+            return True
+        if mpv is None:
+            return False
+        self.root.update_idletasks()  # the frame needs a real X window id first
+        self.player = mpv.MPV(
+            wid=str(self.video_frame.winfo_id()),
+            keep_open='yes',              # stay on the last frame instead of going black
+            input_default_bindings=False,  # keyboard stays with the Tk app
+            input_vo_keyboard=False,
+            osc=False,
+            hwdec='auto-safe',
+        )
+        return True
+
+    def show_video(self, filepath: str):
+        if not self._ensure_player():
+            self.show_placeholder(
+                f"Cannot play videos: {MPV_IMPORT_ERROR}\n\n"
+                "Install libmpv (e.g. 'sudo apt install libmpv2') and 'pip install mpv'.")
+            return
+        self.preview_label.pack_forget()
+        self.video_panel.pack(fill=tk.BOTH, expand=True)
+        self.video_active = True
+        self.seek_scale.set(0)
+        self.player.play(filepath)
+        self.player.pause = False
+        self.image_listbox.focus_set()
+
+    def stop_video(self):
+        """Stop playback and release the file (needed before moving it)."""
+        if self.player is not None:
+            self.player.command('stop')
+
+    def _hide_video(self):
+        if self.video_active:
+            self.stop_video()
+            self.video_panel.pack_forget()
+            self.preview_label.pack(fill=tk.BOTH, expand=True)
+            self.video_active = False
+
+    def toggle_pause(self, event=None):
+        if self.video_active and self.player is not None:
+            self.player.pause = not self.player.pause
+        return "break"
+
+    def _on_play_button(self):
+        self.toggle_pause()
+        self.image_listbox.focus_set()
+
+    def seek_relative(self, seconds: float):
+        if not (self.video_active and self.player is not None):
+            return None  # keep the listbox's default behaviour for images
+        try:
+            self.player.seek(seconds, reference='relative')
+        except Exception:
+            pass  # e.g. nothing loaded yet
+        return "break"
+
+    def _on_seek_press(self, event):
+        self.seek_dragging = True
+
+    def _on_seek_release(self, event):
+        self.seek_dragging = False
+        if self.video_active and self.player is not None:
+            try:
+                self.player.seek(self.seek_scale.get(), reference='absolute')
+            except Exception:
+                pass
+        self.image_listbox.focus_set()
+
+    def _poll_video(self):
+        """Refresh the seek bar and time label from the Tk thread (mpv callbacks run on another thread)."""
+        if self.video_active and self.player is not None:
+            pos = self.player.time_pos
+            dur = self.player.duration
+            if dur:
+                self.seek_scale.config(to=dur)
+            if pos is not None and not self.seek_dragging:
+                self.seek_scale.set(pos)
+            self.time_label.config(text=f"{format_time(pos)} / {format_time(dur)}")
+            self.play_button.config(text="Play" if self.player.pause else "Pause")
+        self.root.after(200, self._poll_video)
+
+    def quit(self):
+        if self.player is not None:
+            self.player.terminate()
+            self.player = None
+        self.root.quit()
 
     def get_file_hash(self, filepath: str) -> str:
         """Calculate SHA-1 hash of a file."""
@@ -263,10 +417,11 @@ class ImageBrowserApp:
                          if self.TAG_OUTTAKE in f_tags]
 
         if not files_to_move:
-            messagebox.showinfo("No Outtakes", "No images are currently tagged as outtakes.")
+            messagebox.showinfo("No Outtakes", "No files are currently tagged as outtakes.")
             return
 
         outtakes_dir = os.path.join(self.current_folder, "OUTTAKES")
+        self.show_placeholder()  # releases a video that may be playing
         
         try:
             if not os.path.exists(outtakes_dir):
@@ -304,7 +459,8 @@ class ImageBrowserApp:
             
             # Refresh UI
             self.load_images()
-            self.preview_label.config(image='', text="Select an image to preview")
+            self.last_idx = -1
+            self.show_placeholder()
             
             summary = (
                 f"Files processed: {processed_count}\n"
@@ -352,6 +508,7 @@ class ImageBrowserApp:
             return
 
         raw_dir = os.path.join(self.current_folder, "RAW")
+        self.show_placeholder()
         try:
             os.makedirs(raw_dir, exist_ok=True)
 
@@ -364,7 +521,8 @@ class ImageBrowserApp:
 
             # Refresh UI
             self.load_images()
-            self.preview_label.config(image='', text="Select an image to preview")
+            self.last_idx = -1
+            self.show_placeholder()
 
             messagebox.showinfo("Operation Complete", f"Moved {moved_count} NEF file(s) to RAW.")
         except Exception as e:
@@ -389,7 +547,8 @@ class ImageBrowserApp:
         self.tags = {}
         self.save_tags()
         self.load_images()
-        self.preview_label.config(image='', text="Select an image to preview")
+        self.last_idx = -1
+        self.show_placeholder()
 
 if __name__ == "__main__":
     root = tk.Tk()

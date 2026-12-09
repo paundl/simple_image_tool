@@ -85,5 +85,10 @@ jobs:
         run: |
           mv simple_image_tool-linux/simple_image_tool simple_image_tool-linux-x86_64
           mv simple_image_tool-windows/simple_image_tool.exe simple_image_tool-windows-x86_64.exe
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
-            simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe
+          files="simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe"
+          # The release may already exist (e.g. created in the GitHub UI, which also creates the tag)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --generate-notes
+          fi

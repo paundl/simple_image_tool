@@ -7,11 +7,11 @@
   * back to the list via File -> Workspaces…
   * stored in `~/.config/simple_image_tool/workspaces.json` (`%APPDATA%` on Windows)
 * select outtakes and move to OUTTAKES folder
-  * select a fodler with images (File -> Open Folder)
+  * select a folder with images (File -> Open Folder…), "Open folder" in the menu bar shows it in the file browser
   * Navigate images with arrow keys
   * Tag outtake images with key [1], images to delete with key [2] (press again to untag)
   * a JPG and its RAW (same name) are tagged together; a file has either tag, not both
-  * Actions -> Run tags: outtakes go to folder OUTTAKES, delete-tagged files to folder DELETE
+  * Actions -> Move files (outtakes and delete): outtakes go to folder OUTTAKES, delete-tagged files to folder DELETE
     (nothing is actually deleted, empty DELETE yourself)
   * Actions -> Move to OUTTAKES moves only the outtakes
   * Hash check for moved files before deleting the originals

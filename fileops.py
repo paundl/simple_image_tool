@@ -14,7 +14,7 @@ TAG_OUTTAKE = "outtakes"
 TAG_DELETE = "delete"
 OUTTAKES_DIRNAME = "OUTTAKES"
 DELETE_DIRNAME = "DELETE"
-# Tags that move a file: tag -> sub folder it is moved into by "Run tags".
+# Tags that move a file: tag -> sub folder it is moved into by "Move files".
 # A file can carry only one of them.
 TAG_FOLDERS = {TAG_OUTTAKE: OUTTAKES_DIRNAME, TAG_DELETE: DELETE_DIRNAME}
 RAW_DIRNAME = "RAW"

@@ -1,6 +1,7 @@
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
+import tkinter.font as tkfont
 from PIL import Image, ImageTk, ImageOps
 import json
 from typing import List, Dict
@@ -72,6 +73,53 @@ class WorkspaceStore:
             self.save()
 
 
+class FileList(ttk.Treeview):
+    """Single-column list of file names. Unlike tk.Listbox it can give single
+    rows their own font, which is how tagged files are shown in bold."""
+
+    def __init__(self, master, width_chars: int = 30, **kw):
+        super().__init__(master, show="tree", selectmode="browse", style="FileList.Treeview", **kw)
+        self.font = tkfont.nametofont("TkDefaultFont")
+        # copy the configured options: Font.copy() takes the already scaled size,
+        # which Tk then scales again on HiDPI screens (double-size text)
+        self.bold_font = tkfont.Font(**{**self.font.configure(), "weight": "bold"})
+        row_height = max(self.font.metrics("linespace"), self.bold_font.metrics("linespace")) + 4
+        ttk.Style(master).configure("FileList.Treeview", rowheight=row_height)
+        self.column("#0", width=self.font.measure("0") * width_chars, stretch=True)
+
+    def set_rows(self, rows: List[str]):
+        self.delete(*self.get_children())
+        for i, text in enumerate(rows):
+            self.insert("", tk.END, iid=str(i), text=text)
+
+    def set_row(self, index: int, text: str, tags=()):
+        self.item(str(index), text=text, tags=tags)
+
+    def row_text(self, index: int) -> str:
+        return self.item(str(index), "text")
+
+    def row_tags(self, index: int) -> tuple:
+        return tuple(self.item(str(index), "tags"))
+
+    def size(self) -> int:
+        return len(self.get_children())
+
+    def selected_index(self) -> int:
+        """Index of the selected row, -1 if none."""
+        sel = self.selection()
+        return int(sel[0]) if sel else -1
+
+    def select(self, index: int):
+        """Select a row, make it the keyboard cursor and scroll it into view."""
+        iid = str(index)
+        self.selection_set(iid)
+        self.focus(iid)
+        self.see(iid)
+
+    def clear_selection(self):
+        self.selection_remove(*self.selection())
+
+
 class ImageBrowserApp:
     IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.nef')
     VIDEO_EXTENSIONS = ('.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts',
@@ -80,7 +128,8 @@ class ImageBrowserApp:
     SEEK_STEP_SECONDS = 5
     TAG_OUTTAKE = fileops.TAG_OUTTAKE
     TAG_DELETE = fileops.TAG_DELETE
-    TAG_COLORS = {fileops.TAG_OUTTAKE: "dark orange", fileops.TAG_DELETE: "red3"}
+    TAG_COLORS = {fileops.TAG_OUTTAKE: "blue", fileops.TAG_DELETE: "red3"}
+    TAG_ICONS = {fileops.TAG_OUTTAKE: "😞", fileops.TAG_DELETE: "🗑"}
     TAGS_FILENAME = ".image_tags.json"
 
     def __init__(self, root: tk.Tk):
@@ -96,7 +145,6 @@ class ImageBrowserApp:
         self.tags: Dict[str, List[str]] = {}
         self.filenames: List[str] = []  # real file names, same order as the listbox
         self.tags_file = ""
-        self.programmatic_selection = False
         self.last_idx = -1
         self.player = None          # created lazily on the first video
         self.video_active = False   # True while the video panel is shown
@@ -105,11 +153,11 @@ class ImageBrowserApp:
         self._setup_ui()
         self._setup_workspace_screen()
         # Bind specifically to the listbox so it catches the event first
-        self.image_listbox.bind('1', lambda e: self.toggle_tag(self.TAG_OUTTAKE))
-        self.image_listbox.bind('2', lambda e: self.toggle_tag(self.TAG_DELETE))
-        self.image_listbox.bind('<space>', self.toggle_pause)
-        self.image_listbox.bind('<Left>', lambda e: self.seek_relative(-self.SEEK_STEP_SECONDS))
-        self.image_listbox.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
+        self.file_list.bind('1', lambda e: self.toggle_tag(self.TAG_OUTTAKE))
+        self.file_list.bind('2', lambda e: self.toggle_tag(self.TAG_DELETE))
+        self.file_list.bind('<space>', self.toggle_pause)
+        self.file_list.bind('<Left>', lambda e: self.seek_relative(-self.SEEK_STEP_SECONDS))
+        self.file_list.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self._poll_video()
         self.show_workspace_screen()
@@ -122,18 +170,23 @@ class ImageBrowserApp:
         self.paned_window = tk.PanedWindow(self.browser_frame, orient=tk.HORIZONTAL, sashrelief=tk.RAISED)
 
         # Left Column - Listbox
-        self.left_frame = tk.Frame(self.paned_window, width=300)
-        self.image_listbox = tk.Listbox(self.left_frame)
-        self.image_listbox.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-
-        scrollbar = tk.Scrollbar(self.image_listbox, command=self.image_listbox.yview)
+        self.left_frame = tk.Frame(self.paned_window)
+        # width in characters (Tk default 20); the pane starts at this size
+        self.file_list = FileList(self.left_frame, width_chars=30)
+        # tagged files: bold, in the colour of their tag
+        self.file_list.tag_configure("tagged", font=self.file_list.bold_font)
+        for tag, color in self.TAG_COLORS.items():
+            self.file_list.tag_configure(tag, foreground=color)
+        # the scrollbar sits next to the list; packed inside it, it shrank the list to its own size
+        scrollbar = tk.Scrollbar(self.left_frame, command=self.file_list.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.image_listbox.config(yscrollcommand=scrollbar.set)
-        self.image_listbox.bind('<<ListboxSelect>>', self.on_image_select)
+        self.file_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.file_list.config(yscrollcommand=scrollbar.set)
+        self.file_list.bind('<<TreeviewSelect>>', self.on_image_select)
 
         # Legend
         legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
-                       " * tag with [1] outtake, [2] delete\n * Actions -> Run tags moves them\n   to OUTTAKES / DELETE\n"
+                       " * tag with [1] 😞 outtake, [2] 🗑 delete\n * Actions -> Move files moves them\n   to OUTTAKES / DELETE\n"
                        "videos\n * [space] play / pause\n * [←] / [→] seek 5 s")
         bottom_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
         bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
@@ -196,7 +249,7 @@ class ImageBrowserApp:
 
         action_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Actions", menu=action_menu)
-        action_menu.add_command(label="Run tags", command=self.run_tags)
+        action_menu.add_command(label="Move files (outtakes and delete)", command=self.move_files)
         action_menu.add_command(label="Move to OUTTAKES", command=self.move_outtakes)
         action_menu.add_command(label="Move all raw images to dir RAW", command=self.move_all_nef_to_raw_dir)
         action_menu.add_separator()
@@ -306,12 +359,11 @@ class ImageBrowserApp:
         self.tags_file = os.path.join(folder_path, self.TAGS_FILENAME)
         self.load_tags()
         self.load_images()
-        if self.image_listbox.size():
+        if self.file_list.size():
             # select the first item (skips RAW files like arrow navigation does)
-            self.image_listbox.selection_set(0)
-            self.image_listbox.activate(0)
+            self.file_list.select(0)
             self.on_image_select(None)
-        self.image_listbox.focus_set()
+        self.file_list.focus_set()
 
     def load_tags(self):
         self.tags, error = fileops.load_tags(self.tags_file)
@@ -325,7 +377,7 @@ class ImageBrowserApp:
             self.log(f"Could not save tags: {e}", "error")
 
     def load_images(self):
-        self.image_listbox.delete(0, tk.END)
+        self.file_list.set_rows([])
         self.filenames = []
         try:
             files = [f for f in os.listdir(self.current_folder)
@@ -339,25 +391,52 @@ class ImageBrowserApp:
             self.log("No supported image or video files found.", "warning")
             return
         self.filenames = files
+        self.file_list.set_rows(files)
         for i, file in enumerate(files):
-            self.image_listbox.insert(tk.END, self.get_display_name(file))
-            self._color_item(i, file)
+            self._render_row(i, file)
+
+    def _icon_prefixes(self) -> Dict[str, str]:
+        """Icon + padding per tag ("" key = no tag), all the same pixel width,
+        so the file names line up. Tagged rows are bold, so their padding is
+        measured in the bold font."""
+        if not hasattr(self, "_prefixes"):
+            normal, bold = self.file_list.font, self.file_list.bold_font
+            column = max(f.measure(icon) for icon in self.TAG_ICONS.values() for f in (normal, bold))
+            column += normal.measure(" ")
+            self._prefixes = {tag: icon + self._padding(bold, column - bold.measure(icon))
+                              for tag, icon in self.TAG_ICONS.items()}
+            self._prefixes[""] = self._padding(normal, column)
+        return self._prefixes
+
+    @staticmethod
+    def _padding(font: tkfont.Font, pixels: int) -> str:
+        """Spaces filling `pixels`: normal, thin and hair spaces, widest first."""
+        pad = ""
+        for space in (" ", "\u2009", "\u200a"):
+            width = font.measure(space)
+            if width > 0:
+                count = max(pixels - font.measure(pad), 0) // width
+                pad += space * count
+        return pad
 
     def get_display_name(self, filename: str) -> str:
-        if filename in self.tags and self.tags[filename]:
-            return f"{filename} [{', '.join(self.tags[filename])}]"
-        return filename
+        file_tags = self.tags.get(filename, [])
+        prefixes = self._icon_prefixes()
+        icon_tag = next((t for t in file_tags if t in prefixes), "")
+        other = [t for t in file_tags if t not in self.TAG_ICONS]  # tags without an icon
+        suffix = f" [{', '.join(other)}]" if other else ""
+        return prefixes[icon_tag] + filename + suffix
 
-    def _color_item(self, index: int, filename: str):
-        color = next((self.TAG_COLORS[t] for t in self.tags.get(filename, []) if t in self.TAG_COLORS), "")
-        self.image_listbox.itemconfig(index, fg=color)
+    def _render_row(self, index: int, filename: str):
+        """Show a file's icon, name and style (bold + colour when tagged)."""
+        file_tags = self.tags.get(filename, [])
+        row_tags = (["tagged"] if file_tags else []) + [t for t in file_tags if t in self.TAG_COLORS]
+        self.file_list.set_row(index, self.get_display_name(filename), row_tags)
 
     def toggle_tag(self, tag: str):
-        selection = self.image_listbox.curselection()
-        if not selection:
+        original_idx = self.file_list.selected_index()
+        if original_idx < 0:
             return "break"
-
-        original_idx = selection[0]  # restore focus here afterwards
         filename = self.filenames[original_idx]
 
         # Tag/untag the whole group sharing the base name (e.g. JPG + NEF)
@@ -366,47 +445,19 @@ class ImageBrowserApp:
         group = fileops.toggle_tag(self.tags, self.filenames, filename, tag, replaces=others)
         self.save_tags()
 
-        # Update the UI for all affected sister files
+        # Update the rows of all affected sister files (the selection stays put)
         for i, fname in enumerate(self.filenames):
             if fname in group:
-                self._update_listbox_item(i, fname)
-            
-        # Explicitly restore selection and focus to the original image file
-        self.programmatic_selection = True
-        self.image_listbox.selection_clear(0, tk.END)
-        self.image_listbox.selection_set(original_idx)
-        self.image_listbox.activate(original_idx)
-        self.image_listbox.see(original_idx)
-        self.last_idx = original_idx
-        self.programmatic_selection = False
-
+                self._render_row(i, fname)
         return "break"
 
-    def _update_listbox_item(self, index: int, filename: str):
-        self.programmatic_selection = True
-        try:
-            self.image_listbox.delete(index)
-            self.image_listbox.insert(index, self.get_display_name(filename))
-            self._color_item(index, filename)
-            
-            # Resync everything: Selection, Active Cursor, and the Anchor
-            self.image_listbox.selection_set(index)
-            self.image_listbox.activate(index)
-            self.image_listbox.selection_anchor(index)
-            self.image_listbox.see(index)
-        finally:
-            self.programmatic_selection = False
-
     def on_image_select(self, event):
-        if self.programmatic_selection:
-            return
-            
-        selection = self.image_listbox.curselection()
-        if not selection:
+        # Note: the Treeview also reports selections made by the code itself
+        # (later, as an event); they end at the idx == last_idx check.
+        idx = self.file_list.selected_index()
+        if idx < 0:
             return
 
-        idx = selection[0]
-        
         # If we didn't actually move, do nothing
         if idx == self.last_idx:
             return
@@ -414,14 +465,10 @@ class ImageBrowserApp:
         # RAW files have no preview: skip them in the direction we were moving
         target = fileops.viewable_index(self.filenames, idx, self.last_idx)
         if target != idx:
-            self.programmatic_selection = True
-            self.image_listbox.selection_clear(0, tk.END)
             if target >= 0:
-                self.image_listbox.selection_set(target)
-                self.image_listbox.activate(target)
-                self.image_listbox.see(target)
-            self.programmatic_selection = False
-            if target < 0:
+                self.file_list.select(target)
+            else:
+                self.file_list.clear_selection()
                 self.show_placeholder("Only RAW files here – no preview.")
             if target == self.last_idx:
                 return  # nothing viewable that way, stay where we were
@@ -488,7 +535,7 @@ class ImageBrowserApp:
         self.seek_scale.set(0)
         self.player.play(filepath)
         self.player.pause = False
-        self.image_listbox.focus_set()
+        self.file_list.focus_set()
 
     def stop_video(self):
         """Stop playback and release the file (needed before moving it)."""
@@ -509,7 +556,7 @@ class ImageBrowserApp:
 
     def _on_play_button(self):
         self.toggle_pause()
-        self.image_listbox.focus_set()
+        self.file_list.focus_set()
 
     def seek_relative(self, seconds: float):
         if not (self.video_active and self.player is not None):
@@ -530,7 +577,7 @@ class ImageBrowserApp:
                 self.player.seek(self.seek_scale.get(), reference='absolute')
             except Exception:
                 pass
-        self.image_listbox.focus_set()
+        self.file_list.focus_set()
 
     def _poll_video(self):
         """Refresh the seek bar and time label from the Tk thread (mpv callbacks run on another thread)."""
@@ -589,9 +636,9 @@ class ImageBrowserApp:
     def move_outtakes(self):
         self._move_tagged_files("Move to OUTTAKES", [self.TAG_OUTTAKE])
 
-    def run_tags(self):
+    def move_files(self):
         """Move every tagged file into the folder of its tag (OUTTAKES, DELETE)."""
-        self._move_tagged_files("Run tags", list(fileops.TAG_FOLDERS))
+        self._move_tagged_files("Move files", list(fileops.TAG_FOLDERS))
 
     def _move_tagged_files(self, action: str, tag_list: List[str]):
         if not self.current_folder:

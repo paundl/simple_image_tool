@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 
 import pytest
 from PIL import Image
@@ -57,14 +58,25 @@ def app(tmp_path, monkeypatch):
 
 def select(app, idx):
     """Select an entry like a click or arrow key does."""
-    app.image_listbox.selection_clear(0, tk.END)
-    app.image_listbox.selection_set(idx)
+    app.file_list.select(idx)
     app.on_image_select(None)
 
 
 def selected(app):
-    sel = app.image_listbox.curselection()
-    return app.filenames[sel[0]] if sel else None
+    idx = app.file_list.selected_index()
+    return app.filenames[idx] if idx >= 0 else None
+
+
+def shown(app, filename, tag=""):
+    """The list entry for a file: icon column (blank without tag) + name."""
+    icon = app.TAG_ICONS.get(tag, "")
+    entry = app.file_list.row_text(app.filenames.index(filename))
+    assert entry.startswith(icon) and entry.endswith(filename)
+    return app._icon_prefixes()[tag] + filename
+
+
+def entries(app):
+    return [app.file_list.row_text(i) for i in range(app.file_list.size())]
 
 
 def console(app):
@@ -77,7 +89,7 @@ def test_open_workspace_lists_files_and_remembers_folder(app, folder):
     app.open_workspace(str(folder))
     assert app.filenames == ["IMG_1.jpg", "IMG_1.NEF", "IMG_2.jpg", "IMG_2.NEF",
                              "IMG_3.jpg", "photo [edit].jpg"]
-    assert list(app.image_listbox.get(0, tk.END)) == app.filenames
+    assert entries(app) == [shown(app, f) for f in app.filenames]
     assert selected(app) == "IMG_1.jpg"
     assert app.workspaces.folders == [str(folder)]
     assert main.WorkspaceStore().folders == [str(folder)]
@@ -117,14 +129,14 @@ def test_tagging_marks_jpg_and_raw_and_keeps_selection(app, folder):
     app.toggle_tag(TAG_OUTTAKE)
 
     assert app.tags == {"IMG_2.jpg": [TAG_OUTTAKE], "IMG_2.NEF": [TAG_OUTTAKE]}
-    assert app.image_listbox.get(2) == "IMG_2.jpg [outtakes]"
-    assert app.image_listbox.get(3) == "IMG_2.NEF [outtakes]"
+    assert app.file_list.row_text(2) == shown(app, "IMG_2.jpg", TAG_OUTTAKE)
+    assert app.file_list.row_text(3) == shown(app, "IMG_2.NEF", TAG_OUTTAKE)
     assert app.filenames[2] == "IMG_2.jpg"  # display text does not leak into names
     assert selected(app) == "IMG_2.jpg"
 
     app.toggle_tag(TAG_OUTTAKE)                   # pressing [1] again removes the tag
     assert app.tags == {}
-    assert app.image_listbox.get(2) == "IMG_2.jpg"
+    assert app.file_list.row_text(2) == shown(app, "IMG_2.jpg")
 
 
 def test_tags_survive_reopening_the_folder(app, folder):
@@ -132,7 +144,7 @@ def test_tags_survive_reopening_the_folder(app, folder):
     select(app, 5)                         # photo [edit].jpg
     app.toggle_tag(TAG_OUTTAKE)
     app.open_workspace(str(folder))
-    assert app.image_listbox.get(5) == "photo [edit].jpg [outtakes]"
+    assert app.file_list.row_text(5) == shown(app, "photo [edit].jpg", TAG_OUTTAKE)
 
 
 # ---------- actions ----------
@@ -154,7 +166,7 @@ def test_move_outtakes_moves_files_and_refreshes_list(app, folder):
         r, g, b = kept.getpixel((0, 0))
         assert b > 200 and r < 50  # still the blue earlier outtake, not overwritten (JPEG is lossy)
     assert app.tags == {"IMG_3.jpg": [TAG_OUTTAKE]}
-    assert app.image_listbox.get(2) == "IMG_3.jpg [outtakes]"
+    assert app.file_list.row_text(2) == shown(app, "IMG_3.jpg", TAG_OUTTAKE)
     text = console(app)
     assert "3 file(s) moved" in text and "skipped" in text and "IMG_3.jpg" in text
 
@@ -179,7 +191,7 @@ def test_remove_all_tags(app, folder):
     app.toggle_tag(TAG_OUTTAKE)
     app.remove_all_tags()
     assert app.tags == {}
-    assert not any("[outtakes]" in e for e in app.image_listbox.get(0, tk.END))
+    assert not any("😞" in e for e in entries(app))
     assert "removed tags from 2 file(s)" in console(app)
 
 
@@ -190,14 +202,14 @@ def test_actions_need_an_open_folder(app):
     assert console(app).count("Please open a folder first.") == 3
 
 
-# ---------- delete tag and "Run tags" ----------
+# ---------- delete tag and "Move files" ----------
 
 def press(app, key):
     """Send a key press to the file list, like the user does."""
-    app.image_listbox.focus_force()
-    app.image_listbox.update()
-    app.image_listbox.event_generate(f"<KeyPress-{key}>")
-    app.image_listbox.update()
+    app.file_list.focus_force()
+    app.file_list.update()
+    app.file_list.event_generate(f"<KeyPress-{key}>")
+    app.file_list.update()
 
 
 def test_keys_1_and_2_tag_outtake_and_delete(app, folder):
@@ -205,27 +217,27 @@ def test_keys_1_and_2_tag_outtake_and_delete(app, folder):
     select(app, 2)                         # IMG_2.jpg
     press(app, "2")
     assert app.tags == {"IMG_2.jpg": [TAG_DELETE], "IMG_2.NEF": [TAG_DELETE]}
-    assert app.image_listbox.get(3) == "IMG_2.NEF [delete]"
-    assert app.image_listbox.itemcget(2, "fg") == app.TAG_COLORS[TAG_DELETE]
+    assert app.file_list.row_text(3) == shown(app, "IMG_2.NEF", TAG_DELETE)
+    assert app.file_list.row_tags(2) == ("tagged", TAG_DELETE)  # bold + red
 
     press(app, "1")                        # switching to outtake replaces delete
     assert app.tags == {"IMG_2.jpg": [TAG_OUTTAKE], "IMG_2.NEF": [TAG_OUTTAKE]}
-    assert app.image_listbox.itemcget(2, "fg") == app.TAG_COLORS[TAG_OUTTAKE]
+    assert app.file_list.row_tags(2) == ("tagged", TAG_OUTTAKE)
 
     press(app, "1")                        # and pressing it again removes it
     assert app.tags == {}
-    assert app.image_listbox.itemcget(2, "fg") == ""
+    assert app.file_list.row_tags(2) == ()
     assert selected(app) == "IMG_2.jpg"
 
 
-def test_run_tags_moves_outtakes_and_deletes(app, folder):
+def test_move_files_moves_outtakes_and_deletes(app, folder):
     app.open_workspace(str(folder))
     select(app, 0)                         # IMG_1.jpg (+ NEF)
     app.toggle_tag(TAG_DELETE)
     select(app, 4)                         # IMG_3.jpg
     app.toggle_tag(TAG_OUTTAKE)
 
-    app.run_tags()
+    app.move_files()
 
     assert sorted(os.listdir(folder / "DELETE")) == ["IMG_1.NEF", "IMG_1.jpg"]
     assert sorted(os.listdir(folder / "OUTTAKES")) == ["IMG_3.jpg"]
@@ -244,10 +256,10 @@ def test_move_outtakes_leaves_delete_tags_alone(app, folder):
     assert app.tags == {"IMG_1.jpg": [TAG_DELETE], "IMG_1.NEF": [TAG_DELETE]}
 
 
-def test_run_tags_without_tags(app, folder):
+def test_move_files_without_tags(app, folder):
     app.open_workspace(str(folder))
-    app.run_tags()
-    assert "Run tags: no files are currently tagged" in console(app)
+    app.move_files()
+    assert "Move files: no files are currently tagged" in console(app)
 
 
 
@@ -276,3 +288,45 @@ def test_open_folder_reports_errors(app, folder, monkeypatch):
     app.open_workspace(str(folder))
     app.show_in_file_browser()
     assert "Could not open the file browser: xdg-open not found" in console(app)
+
+
+
+# ---------- icons ----------
+
+def test_icons_in_front_and_names_aligned(app, folder):
+    app.open_workspace(str(folder))
+    app.toggle_tag(TAG_OUTTAKE)            # IMG_1.jpg + IMG_1.NEF
+    select(app, 2)
+    app.toggle_tag(TAG_DELETE)             # IMG_2.jpg + IMG_2.NEF
+
+    rows = entries(app)
+    assert rows[0].startswith("😞") and rows[2].startswith("🗑")
+    assert not rows[4].lstrip().startswith(("😞", "🗑"))  # untagged: blank column
+
+    fl = app.file_list
+    widths = {(fl.bold_font if fl.row_tags(i) else fl.font).measure(e[:len(e) - len(f)])
+              for i, (e, f) in enumerate(zip(rows, app.filenames))}
+    assert max(widths) - min(widths) <= 3  # names start at (almost) the same x position
+
+
+
+def test_tagged_rows_are_bold_and_coloured(app, folder):
+    app.open_workspace(str(folder))
+    app.toggle_tag(TAG_OUTTAKE)            # IMG_1.jpg + IMG_1.NEF
+    fl = app.file_list
+    assert fl.row_tags(0) == ("tagged", TAG_OUTTAKE) and fl.row_tags(2) == ()
+    assert fl.bold_font.actual("weight") == "bold"
+    assert str(fl.tag_configure("tagged", "font")) == str(fl.bold_font)
+    assert str(fl.tag_configure(TAG_OUTTAKE, "foreground")) == app.TAG_COLORS[TAG_OUTTAKE]
+    assert fl.bold_font.actual("size") == fl.font.actual("size")  # bold, not bigger
+    assert str(fl.tag_configure(TAG_DELETE, "foreground")) == app.TAG_COLORS[TAG_DELETE]
+
+
+def test_arrow_keys_move_through_list(app, folder):
+    app.open_workspace(str(folder))
+    press(app, "Down")                     # IMG_1.jpg -> (skip IMG_1.NEF) -> IMG_2.jpg
+    assert selected(app) == "IMG_2.jpg"
+    press(app, "Down")                     # skip IMG_2.NEF
+    assert selected(app) == "IMG_3.jpg"
+    press(app, "Up")
+    assert selected(app) == "IMG_2.jpg"

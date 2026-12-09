@@ -1,4 +1,7 @@
+import ctypes.util
+import glob
 import os
+import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import tkinter.font as tkfont
@@ -8,6 +11,15 @@ from typing import List, Dict
 import time
 
 import fileops
+
+# In the Linux executable, make python-mpv load the libmpv bundled with it. Otherwise
+# find_library picks the system libmpv, whose dependencies clash with the bundled libs.
+if getattr(sys, 'frozen', False) and sys.platform.startswith('linux'):
+    _bundled_mpv = sorted(glob.glob(os.path.join(sys._MEIPASS, 'libmpv.so*')))
+    if _bundled_mpv:
+        _find_library = ctypes.util.find_library
+        ctypes.util.find_library = (
+            lambda name: _bundled_mpv[0] if name == 'mpv' else _find_library(name))
 
 try:
     import mpv  # python-mpv, needs libmpv installed on the system

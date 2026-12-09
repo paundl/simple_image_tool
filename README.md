@@ -20,6 +20,11 @@
 * `pip install pillow mpv`
 * video playback needs libmpv on the system (e.g. `sudo apt install libmpv2`); without it images still work
 
+## tests
+* `pip install pytest` and run `pytest` in the project folder
+* file operations (tagging, moving, hash check, RAW skipping) live in `fileops.py` and are tested in `tests/`
+* `tests/test_gui.py` drives the real app on a temporary folder; it needs a display and is skipped without one (headless: `xvfb-run -a pytest`)
+
 ## executables
 * prebuilt Linux and Windows executables: run the "Build executables" GitHub Action (or push a `v*` tag to attach them to a release)
 * build locally (only for the OS you are on):

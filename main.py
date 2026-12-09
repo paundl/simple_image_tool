@@ -1,12 +1,12 @@
 import os
-import shutil
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps
 import json
 from typing import List, Dict
-import hashlib
 import time
+
+import fileops
 
 try:
     import mpv  # python-mpv, needs libmpv installed on the system
@@ -78,7 +78,7 @@ class ImageBrowserApp:
                         '.mpg', '.mpeg', '.wmv', '.3gp')
     MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
     SEEK_STEP_SECONDS = 5
-    TAG_OUTTAKE = "outtakes"
+    TAG_OUTTAKE = fileops.TAG_OUTTAKE
     TAGS_FILENAME = ".image_tags.json"
 
     def __init__(self, root: tk.Tk):
@@ -92,6 +92,7 @@ class ImageBrowserApp:
 
         self.current_folder = ""
         self.tags: Dict[str, List[str]] = {}
+        self.filenames: List[str] = []  # real file names, same order as the listbox
         self.tags_file = ""
         self.programmatic_selection = False
         self.last_idx = -1
@@ -306,78 +307,55 @@ class ImageBrowserApp:
         self.image_listbox.focus_set()
 
     def load_tags(self):
-        self.tags = {}
-        if os.path.exists(self.tags_file):
-            try:
-                with open(self.tags_file, 'r') as f:
-                    self.tags = json.load(f)
-            except Exception as e:
-                print(f"Error loading tags: {e}")
+        self.tags, error = fileops.load_tags(self.tags_file)
+        if error:
+            self.log(error, "error")
 
     def save_tags(self):
         try:
-            with open(self.tags_file, 'w') as f:
-                json.dump(self.tags, f, indent=2)
-        except Exception as e:
+            fileops.save_tags(self.tags_file, self.tags)
+        except OSError as e:
             self.log(f"Could not save tags: {e}", "error")
 
     def load_images(self):
         self.image_listbox.delete(0, tk.END)
+        self.filenames = []
         try:
             files = [f for f in os.listdir(self.current_folder)
-                     if f.lower().endswith(self.MEDIA_EXTENSIONS)]
-            files.sort(key=str.casefold)
-            if not files:
-                self.log("No supported image or video files found.", "warning")
-                return
-            for file in files:
-                self.image_listbox.insert(tk.END, self.get_display_name(file))
-        except Exception as e:
+                     if f.lower().endswith(self.MEDIA_EXTENSIONS)
+                     and os.path.isfile(os.path.join(self.current_folder, f))]
+        except OSError as e:
             self.log(f"Could not load images: {e}", "error")
+            return
+        files.sort(key=str.casefold)
+        if not files:
+            self.log("No supported image or video files found.", "warning")
+            return
+        self.filenames = files
+        for file in files:
+            self.image_listbox.insert(tk.END, self.get_display_name(file))
 
     def get_display_name(self, filename: str) -> str:
         if filename in self.tags and self.tags[filename]:
             return f"{filename} [{', '.join(self.tags[filename])}]"
         return filename
 
-    def get_filename_from_display(self, display_name: str) -> str:
-        return display_name.split(' [')[0] if '[' in display_name else display_name
-
     def tag_as_outtake(self, event=None):
         selection = self.image_listbox.curselection()
         if not selection:
             return "break"
 
-        idx = selection[0]
-        original_idx = idx # Store the original index to restore focus later
-        display_name = self.image_listbox.get(idx)
-        filename = self.get_filename_from_display(display_name)
-        base_name = os.path.splitext(filename)[0]
+        original_idx = selection[0]  # restore focus here afterwards
+        filename = self.filenames[original_idx]
 
-        # Find all files in the current list that share this base name
-        # this ensures both JPG and NEF get tagged together
-        indices_to_update = []
-        all_items = self.image_listbox.get(0, tk.END)
-        
-        target_state_add = True # Determine if we are adding or removing
-        if filename in self.tags and self.TAG_OUTTAKE in self.tags[filename]:
-            target_state_add = False
-
-        for i, item in enumerate(all_items):
-            fname = self.get_filename_from_display(item)
-            if os.path.splitext(fname)[0] == base_name:
-                file_tags = self.tags.setdefault(fname, [])
-                if target_state_add and self.TAG_OUTTAKE not in file_tags:
-                    file_tags.append(self.TAG_OUTTAKE)
-                elif not target_state_add and self.TAG_OUTTAKE in file_tags:
-                    file_tags.remove(self.TAG_OUTTAKE)
-                indices_to_update.append((i, fname))
-
+        # Tag/untag the whole group sharing the base name (e.g. JPG + NEF)
+        group = fileops.toggle_tag(self.tags, self.filenames, filename, self.TAG_OUTTAKE)
         self.save_tags()
-        
+
         # Update the UI for all affected sister files
-        for i, fname in indices_to_update:
-            self._update_listbox_item(i, fname)
+        for i, fname in enumerate(self.filenames):
+            if fname in group:
+                self._update_listbox_item(i, fname)
             
         # Explicitly restore selection and focus to the original image file
         self.programmatic_selection = True
@@ -418,31 +396,23 @@ class ImageBrowserApp:
         if idx == self.last_idx:
             return
 
-        filename = self.get_filename_from_display(self.image_listbox.get(idx))
-        
-        # If it's a NEF file, skip it in the direction we were moving
-        if filename.lower().endswith('.nef'):
-            direction = 1 if idx > self.last_idx else -1
-            next_idx = idx + direction
-            
-            # Ensure we stay within bounds
-            if 0 <= next_idx < self.image_listbox.size():
-                self.programmatic_selection = True
-                self.image_listbox.selection_clear(0, tk.END)
-                self.image_listbox.selection_set(next_idx)
-                self.image_listbox.activate(next_idx)
-                self.image_listbox.see(next_idx)
-                self.programmatic_selection = False
-                
-                # Recursive call to check if the NEXT one is also a RAW file
-                self.on_image_select(None)
-                return
-            else:
-                # If we hit the end of the list, just stay where we were
-                self.image_listbox.selection_clear(0, tk.END)
-                self.image_listbox.selection_set(self.last_idx)
-                return
+        # RAW files have no preview: skip them in the direction we were moving
+        target = fileops.viewable_index(self.filenames, idx, self.last_idx)
+        if target != idx:
+            self.programmatic_selection = True
+            self.image_listbox.selection_clear(0, tk.END)
+            if target >= 0:
+                self.image_listbox.selection_set(target)
+                self.image_listbox.activate(target)
+                self.image_listbox.see(target)
+            self.programmatic_selection = False
+            if target < 0:
+                self.show_placeholder("Only RAW files here – no preview.")
+            if target == self.last_idx:
+                return  # nothing viewable that way, stay where we were
+            idx = target
 
+        filename = self.filenames[idx]
         self.last_idx = idx
         filepath = os.path.join(self.current_folder, filename)
         if filename.lower().endswith(self.VIDEO_EXTENSIONS):
@@ -574,83 +544,47 @@ class ImageBrowserApp:
             self.player = None
         self.root.quit()
 
-    def get_file_hash(self, filepath: str) -> str:
-        """Calculate SHA-1 hash of a file."""
-        sha1 = hashlib.sha1()
-        try:
-            with open(filepath, 'rb') as f:
-                while True:
-                    data = f.read(65536)  # Read in 64kb chunks
-                    if not data:
-                        break
-                    sha1.update(data)
-            return sha1.hexdigest()
-        except Exception:
-            return ""
+    def _refresh_after_move(self):
+        self.load_images()
+        self.last_idx = -1
+        self.show_placeholder()
+
+    def _log_move_problems(self, action: str, report: fileops.MoveReport, target_dir: str):
+        if report.existing:
+            self.log(f"{action}: {len(report.existing)} file(s) skipped, a file with the same name is "
+                     f"already in {target_dir}: {', '.join(report.existing)}", "warning")
+        if report.mismatch:
+            self.log(f"{action}: {len(report.mismatch)} file(s) failed the SHA-1 check, the originals "
+                     f"were NOT deleted: {', '.join(report.mismatch)}", "warning")
+        if report.missing:
+            self.log(f"{action}: {len(report.missing)} file(s) no longer exist: "
+                     f"{', '.join(report.missing)}", "warning")
+        for name, error in report.errors:
+            self.log(f"{action}: {name}: {error}", "error")
 
     def move_outtakes(self):
         if not self.current_folder:
             self.log("Please open a folder first.", "warning")
             return
 
-        files_to_move = [fname for fname, f_tags in self.tags.items() 
-                         if self.TAG_OUTTAKE in f_tags]
-
-        if not files_to_move:
+        if not any(self.TAG_OUTTAKE in t for t in self.tags.values()):
             self.log("Move to OUTTAKES: no files are currently tagged as outtakes.")
             return
 
-        outtakes_dir = os.path.join(self.current_folder, "OUTTAKES")
         self.show_placeholder()  # releases a video that may be playing
-        
         try:
-            if not os.path.exists(outtakes_dir):
-                os.makedirs(outtakes_dir)
-
-            processed_count = 0
-            hash_matches = 0
-            hash_mismatches = 0
-
-            for filename in files_to_move:
-                src = os.path.join(self.current_folder, filename)
-                dst = os.path.join(outtakes_dir, filename)
-                
-                if os.path.exists(src):
-                    # 1. Generate hash of original
-                    before_hash = self.get_file_hash(src)
-                    
-                    # 2. Copy to destination (preserving metadata)
-                    shutil.copy2(src, dst)
-                    processed_count += 1
-                    
-                    # 3. Generate hash of the copy
-                    after_hash = self.get_file_hash(dst)
-                    
-                    # 4. Compare and only delete original if safe
-                    if before_hash and before_hash == after_hash:
-                        os.remove(src)
-                        hash_matches += 1
-                    else:
-                        hash_mismatches += 1
-
-            # Reset tags and save
-            self.tags = {}
-            self.save_tags()
-            
-            # Refresh UI
-            self.load_images()
-            self.last_idx = -1
-            self.show_placeholder()
-            
-            self.log(f"Move to OUTTAKES: {processed_count} file(s) processed, "
-                     f"{hash_matches} verified (SHA-1) and original deleted, "
-                     f"{hash_mismatches} mismatch(es). All local tags have been cleared.")
-            if hash_mismatches > 0:
-                self.log(f"{hash_mismatches} file(s) failed verification. "
-                         f"The originals were NOT deleted for safety.", "warning")
-
-        except Exception as e:
+            report = fileops.move_outtakes(self.current_folder, self.tags)
+        except OSError as e:
             self.log(f"Move to OUTTAKES failed: {e}", "error")
+            return
+        finally:
+            self.save_tags()  # tags of moved files are gone, failed ones keep theirs
+            self._refresh_after_move()
+
+        self.log(f"Move to OUTTAKES: {len(report.moved)} file(s) moved and verified (SHA-1).")
+        self._log_move_problems("Move to OUTTAKES", report, fileops.OUTTAKES_DIRNAME)
+        if report.failed:
+            self.log(f"{len(report.failed)} file(s) stay tagged, fix the problem and move again.", "warning")
 
     def move_all_nef_to_raw_dir(self):
         if not self.current_folder:
@@ -658,11 +592,8 @@ class ImageBrowserApp:
             return
 
         try:
-            nef_files = [
-                f for f in os.listdir(self.current_folder)
-                if os.path.isfile(os.path.join(self.current_folder, f)) and f.lower().endswith(".nef")
-            ]
-        except Exception as e:
+            nef_files = fileops.raw_files(self.current_folder)
+        except OSError as e:
             self.log(f"Could not scan folder: {e}", "error")
             return
 
@@ -670,35 +601,26 @@ class ImageBrowserApp:
             self.log("Move RAW: no NEF files found in this folder.")
             return
 
+        raw_dir = os.path.join(self.current_folder, fileops.RAW_DIRNAME)
         confirm = messagebox.askyesno(
             "Confirm move",
-            f"This will move {len(nef_files)} NEF file(s) into:\n"
-            f"{os.path.join(self.current_folder, 'RAW')}\n\n"
+            f"This will move {len(nef_files)} NEF file(s) into:\n{raw_dir}\n\n"
             f"Do you want to continue?"
         )
         if not confirm:
             return
 
-        raw_dir = os.path.join(self.current_folder, "RAW")
         self.show_placeholder()
         try:
-            os.makedirs(raw_dir, exist_ok=True)
-
-            moved_count = 0
-            for filename in nef_files:
-                src = os.path.join(self.current_folder, filename)
-                dst = os.path.join(raw_dir, filename)
-                shutil.move(src, dst)
-                moved_count += 1
-
-            # Refresh UI
-            self.load_images()
-            self.last_idx = -1
-            self.show_placeholder()
-
-            self.log(f"Move RAW: moved {moved_count} NEF file(s) to {raw_dir}.")
-        except Exception as e:
+            report = fileops.move_raw_files(self.current_folder, nef_files)
+        except OSError as e:
             self.log(f"Move RAW failed: {e}", "error")
+            return
+        finally:
+            self._refresh_after_move()
+
+        self.log(f"Move RAW: moved {len(report.moved)} NEF file(s) to {raw_dir}.")
+        self._log_move_problems("Move RAW", report, fileops.RAW_DIRNAME)
 
     def remove_all_tags(self):
         if not self.current_folder:
@@ -719,9 +641,7 @@ class ImageBrowserApp:
         count = len(self.tags)
         self.tags = {}
         self.save_tags()
-        self.load_images()
-        self.last_idx = -1
-        self.show_placeholder()
+        self._refresh_after_move()
         self.log(f"Remove all tags: removed tags from {count} file(s).")
 
 if __name__ == "__main__":

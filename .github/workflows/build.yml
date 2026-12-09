@@ -1,0 +1,70 @@
+name: Build executables
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Older Ubuntu = older glibc, so the binary runs on more distros
+          - os: ubuntu-22.04
+            artifact: simple_image_tool-linux
+            file: dist/simple_image_tool
+          - os: windows-latest
+            artifact: simple_image_tool-windows
+            file: dist/simple_image_tool.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libmpv (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmpv1
+
+      - name: Download libmpv-2.dll (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake \
+            --pattern 'mpv-dev-x86_64-2*.7z' --output mpv-dev.7z
+          7z e mpv-dev.7z libmpv-2.dll
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build
+        run: pyinstaller --noconfirm --clean simple_image_tool.spec
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.file }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Attach executables to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv simple_image_tool-linux/simple_image_tool simple_image_tool-linux-x86_64
+          mv simple_image_tool-windows/simple_image_tool.exe simple_image_tool-windows-x86_64.exe
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe

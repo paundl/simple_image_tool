@@ -20,4 +20,11 @@
 * `pip install pillow mpv`
 * video playback needs libmpv on the system (e.g. `sudo apt install libmpv2`); without it images still work
 
+## executables
+* prebuilt Linux and Windows executables: run the "Build executables" GitHub Action (or push a `v*` tag to attach them to a release)
+* build locally (only for the OS you are on):
+  * `pip install -r requirements.txt`
+  * `pyinstaller --noconfirm --clean simple_image_tool.spec` -> `dist/simple_image_tool` (`.exe` on Windows)
+  * Linux: libmpv from the system is bundled; Windows: put `libmpv-2.dll` next to the spec to get video playback
+
 <img width="2004" height="1304" alt="image" src="https://github.com/user-attachments/assets/c9495ec2-625f-413c-bd39-e9af500d430d" />

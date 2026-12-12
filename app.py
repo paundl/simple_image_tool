@@ -20,6 +20,11 @@ try:
 except ImportError:  # images still work without it
     fv = None
 
+try:  # "Play in window": libmpv with GPU output (smooth where the inline player renders in software)
+    import mpv
+except (ImportError, OSError):
+    mpv = None
+
 import core  # noqa: E402
 import fileops  # noqa: E402
 import library  # noqa: E402
@@ -31,7 +36,7 @@ PREVIEW_FG = "#e6e6ea"
 PREVIEW_MUTED = "#a0a0aa"
 TAG_COLORS = {core.TAG_OUTTAKE: "#3b78e7", core.TAG_DELETE: "#d93a3a"}
 ORANGE = "#ff9f1c"              # files already in the library
-ROW_HEIGHT = 40
+ROW_HEIGHT = 28
 PREVIEW_CACHE = 12
 MIN_W, MIN_H = 860, 560
 
@@ -43,7 +48,7 @@ def name_color(tag: str) -> Optional[str]:
 def key_hint(text: str) -> ft.Control:
     """A small keycap next to a button label."""
     return ft.Container(ft.Text(text, size=11, weight=ft.FontWeight.W_600),
-                        padding=ft.Padding.symmetric(horizontal=6, vertical=1), border_radius=4,
+                        padding=ft.Padding.symmetric(horizontal=4, vertical=0), border_radius=4,
                         border=ft.Border.all(1, ft.Colors.with_opacity(0.4, ft.Colors.ON_SURFACE)))
 
 
@@ -52,7 +57,7 @@ class ImageToolApp:
         self.page = page
         self.loop = asyncio.get_running_loop()
         self.dirty = set()
-        self.session = core.Session(runner=self.run_in_background, notify=lambda *what: self.dirty.update(what))
+        self.session = core.Session(runner=self.run_in_background, notify=self.notify)
         self.previews: "OrderedDict[tuple, tuple]" = OrderedDict()   # (path, turn, mtime) -> (bytes, size)
         self._preview_gen = 0
         self._shown_resolution = ""
@@ -62,9 +67,21 @@ class ImageToolApp:
         self._scroll = (0.0, 600.0)  # list scroll position and height
         self.video: Optional[ft.Control] = None
         self.videos: List[ft.Control] = []
+        self._compare_video_for: Optional[str] = None   # the file whose compare panes hold videos
+        self.player = None                               # the "Play in window" mpv player
         self.library_dialog: Optional["LibraryDialog"] = None
 
     # ---------- plumbing ----------
+
+    def notify(self, *what: str):
+        """core asks for a re-render; "release" (files are about to move) closes the player at once."""
+        self.dirty.update(what)
+        if "release" in what and getattr(self, "player", None) is not None:
+            player, self.player = self.player, None
+            try:
+                player.terminate()
+            except Exception:
+                pass
 
     def run_in_background(self, work: Callable, done: Callable, error: Callable):
         """core's runner: work() in a thread, done/error back on the event loop, then render."""
@@ -108,6 +125,7 @@ class ImageToolApp:
             dirty |= {"list", "selection", "library", "log"}
         if "release" in dirty:
             self.stop_videos()
+            self.close_player()
         if "list" in dirty:
             self.render_list()
         if "selection" in dirty or "compare" in dirty:
@@ -135,8 +153,8 @@ class ImageToolApp:
         page.title = APP_TITLE
         page.padding = 0
         page.spacing = 0
-        page.theme = ft.Theme(color_scheme_seed=SEED)
-        page.dark_theme = ft.Theme(color_scheme_seed=SEED)
+        page.theme = ft.Theme(color_scheme_seed=SEED, visual_density=ft.VisualDensity.COMPACT)
+        page.dark_theme = ft.Theme(color_scheme_seed=SEED, visual_density=ft.VisualDensity.COMPACT)
         page.theme_mode = {"light": ft.ThemeMode.LIGHT, "dark": ft.ThemeMode.DARK}.get(
             s.window.theme, ft.ThemeMode.SYSTEM)
         w = s.window
@@ -170,22 +188,22 @@ class ImageToolApp:
         self.refresh()
 
     def build_workspace_screen(self) -> ft.Control:
-        self.ws_list = ft.ListView(spacing=4, expand=True, padding=ft.Padding.symmetric(vertical=8))
+        self.ws_list = ft.ListView(spacing=0, expand=True, padding=ft.Padding.symmetric(vertical=2))
         return ft.Container(
             ft.Column([
-                ft.Row([ft.Icon(ft.Icons.PHOTO_LIBRARY_OUTLINED, size=40, color=ft.Colors.PRIMARY),
-                        ft.Column([ft.Text(APP_TITLE, size=30, weight=ft.FontWeight.BOLD),
+                ft.Row([ft.Icon(ft.Icons.PHOTO_LIBRARY_OUTLINED, size=32, color=ft.Colors.PRIMARY),
+                        ft.Column([ft.Text(APP_TITLE, size=22, weight=ft.FontWeight.BOLD),
                                    ft.Text("Cull a folder of photos and videos: tag outtakes and files to "
                                            "delete, then move them away – hash-verified.",
                                            color=ft.Colors.ON_SURFACE_VARIANT)], spacing=2, expand=True),
                         self.header_menus()]),
-                ft.Container(height=12),
-                ft.Row([ft.Text("Workspaces", size=18, weight=ft.FontWeight.W_600, expand=True),
+                ft.Container(height=4),
+                ft.Row([ft.Text("Workspaces", size=16, weight=ft.FontWeight.W_600, expand=True),
                         ft.FilledButton("Add folder…", icon=ft.Icons.CREATE_NEW_FOLDER_OUTLINED,
                                         on_click=self.act(self.add_folder))]),
-                ft.Card(ft.Container(self.ws_list, padding=8), expand=True),
+                ft.Card(ft.Container(self.ws_list, padding=4), expand=True, margin=0),
             ], expand=True),
-            padding=ft.Padding.symmetric(horizontal=48, vertical=32), expand=True)
+            padding=ft.Padding.symmetric(horizontal=20, vertical=12), expand=True)
 
     def header_menus(self) -> ft.Control:
         """Help and Settings at the right end of the window (Settings last)."""
@@ -213,13 +231,13 @@ class ImageToolApp:
     def build_browser(self) -> ft.Control:
         s = self.session
         # header: back to workspaces, folder, search, filter, menus
-        self.folder_title = ft.Text("", size=18, weight=ft.FontWeight.W_600, no_wrap=True)
-        self.folder_path = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT, no_wrap=True,
+        self.folder_title = ft.Text("", size=15, weight=ft.FontWeight.W_600, no_wrap=True)
+        self.folder_path = ft.Text("", size=11, color=ft.Colors.ON_SURFACE_VARIANT, no_wrap=True,
                                    overflow=ft.TextOverflow.ELLIPSIS)
         self.search_field = ft.TextField(
-            hint_text="Search file names  (Ctrl+F)", prefix_icon=ft.Icons.SEARCH, dense=True, width=280,
+            hint_text="Search  (Ctrl+F)", prefix_icon=ft.Icons.SEARCH, dense=True, width=220,
             border=ft.OutlineInputBorder(border_radius=20),
-            content_padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            content_padding=ft.Padding.symmetric(horizontal=8, vertical=4), text_size=13, height=32,
             on_change=self.on_search, on_focus=self.on_search_focus, on_blur=self.on_search_blur,
             on_submit=self.act(lambda: None))
         self.filter_buttons = ft.SegmentedButton(
@@ -245,20 +263,24 @@ class ImageToolApp:
             ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Workspaces", on_click=self.act(self.back_to_workspaces)),
             ft.Column([self.folder_title, self.folder_path], spacing=0, expand=True),
             self.search_field, self.filter_buttons, more, self.header_menus(),
-        ], spacing=12), padding=ft.Padding(left=8, top=8, right=12, bottom=4))
+        ], spacing=6), padding=ft.Padding(left=2, top=2, right=4, bottom=0))
 
         # toolbar: the main actions, the key on each button
         self.compare_button = ft.OutlinedButton(
-            content=ft.Row([ft.Text("Compare with library"), key_hint("C")], spacing=8, tight=True),
+            content=ft.Row([ft.Text("Compare"), key_hint("C")], spacing=6, tight=True),
             icon=ft.Icons.COMPARE, on_click=self.act(s.toggle_compare))
+        self.window_button = ft.OutlinedButton(
+            content=ft.Row([ft.Text("Play in window"), key_hint("Enter")], spacing=6, tight=True),
+            icon=ft.Icons.OPEN_IN_NEW, visible=False, on_click=self.act(self.play_in_window),
+            tooltip="Smooth playback in a separate player window (Q or Esc closes it)")
         self.console_button = ft.TextButton("Console", icon=ft.Icons.TERMINAL, tooltip="Show console (F12)",
                                             on_click=self.act(self.toggle_console))
         toolbar = ft.Container(ft.Row([
-            ft.FilledTonalButton(content=ft.Row([ft.Text("Tag as outtake"), key_hint("1")], spacing=8,
+            ft.FilledTonalButton(content=ft.Row([ft.Text("Outtake"), key_hint("1")], spacing=6,
                                                 tight=True),
                                  icon=ft.Icons.THUMB_DOWN_OUTLINED, tooltip="Tag as outtake – moved to OUTTAKES",
                                  on_click=self.act(s.toggle_tag, core.TAG_OUTTAKE)),
-            ft.FilledTonalButton(content=ft.Row([ft.Text("Tag to delete"), key_hint("2")], spacing=8,
+            ft.FilledTonalButton(content=ft.Row([ft.Text("Delete"), key_hint("2")], spacing=6,
                                                 tight=True),
                                  icon=ft.Icons.DELETE_OUTLINE, tooltip="Tag to delete – moved to DELETE",
                                  on_click=self.act(s.toggle_tag, core.TAG_DELETE)),
@@ -266,49 +288,51 @@ class ImageToolApp:
                           on_click=self.act(s.rotate, -90)),
             ft.IconButton(ft.Icons.ROTATE_RIGHT, tooltip="Rotate right (R) – view only",
                           on_click=self.act(s.rotate, 90)),
-            ft.VerticalDivider(width=16),
-            ft.FilledButton("Move tagged files", icon=ft.Icons.DRIVE_FILE_MOVE,
+            ft.VerticalDivider(width=8),
+            ft.FilledButton("Move tagged", icon=ft.Icons.DRIVE_FILE_MOVE,
                             tooltip="Move all tagged files to OUTTAKES / DELETE, hash-verified",
                             on_click=self.act(s.move_files)),
             self.compare_button,
+            self.window_button,
             ft.Container(expand=True),
             ft.TextButton("Open folder", icon=ft.Icons.FOLDER_OPEN, tooltip="Show this folder in the file manager",
                           on_click=self.act(self.open_in_file_manager)),
             self.console_button,
-        ], spacing=8), padding=ft.Padding(left=12, top=0, right=12, bottom=8))
+        ], spacing=4), padding=ft.Padding(left=6, top=0, right=4, bottom=4))
 
         # list | drag handle | preview
         self.file_list = ft.ListView(item_extent=ROW_HEIGHT, expand=True, on_scroll=self.on_list_scroll,
-                                     padding=ft.Padding.symmetric(horizontal=8, vertical=4))
+                                     padding=ft.Padding.symmetric(horizontal=4, vertical=0))
         self.list_pane = ft.Container(self.file_list, width=s.window.list_width)
         handle = ft.GestureDetector(
             content=ft.Container(ft.Container(width=2, bgcolor=ft.Colors.OUTLINE_VARIANT,
-                                              border_radius=1), width=10, alignment=ft.Alignment.CENTER),
+                                              border_radius=1), width=6, alignment=ft.Alignment.CENTER),
             mouse_cursor=ft.MouseCursor.RESIZE_LEFT_RIGHT, drag_interval=20,
             on_horizontal_drag_update=self.on_drag_handle, on_horizontal_drag_end=self.on_drag_end)
         self.preview_area = ft.Container(expand=True)
-        self.caption = ft.Text("", color=PREVIEW_FG, size=13, selectable=True)
+        self.caption = ft.Text("", color=PREVIEW_FG, size=12, selectable=True)
         preview = ft.Container(
             ft.Column([self.preview_area,
-                       ft.Container(self.caption, padding=ft.Padding.symmetric(horizontal=16, vertical=10))],
+                       ft.Container(self.caption, padding=ft.Padding.symmetric(horizontal=8, vertical=3))],
                       spacing=0, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-            bgcolor=PREVIEW_BG, border_radius=14, expand=True, margin=ft.Margin(0, 0, 12, 8),
+            bgcolor=PREVIEW_BG, border_radius=6, expand=True, margin=ft.Margin(0, 0, 4, 4),
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS)
         body = ft.Row([self.list_pane, handle, preview], spacing=0, expand=True,
                       vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
         # console drawer
         self.console_list = ft.ListView(expand=True, auto_scroll=True, spacing=2,
-                                        padding=ft.Padding.symmetric(horizontal=12, vertical=6))
+                                        padding=ft.Padding.symmetric(horizontal=8, vertical=4))
         self.console_panel = ft.Container(ft.Column([
-            ft.Row([ft.Icon(ft.Icons.TERMINAL, size=18), ft.Text("Console", weight=ft.FontWeight.W_600),
+            ft.Row([ft.Icon(ft.Icons.TERMINAL, size=16), ft.Text("Console", weight=ft.FontWeight.W_600, size=13),
                     ft.Container(expand=True),
                     ft.TextButton("Clear", icon=ft.Icons.CLEAR_ALL, on_click=self.act(self.clear_console)),
                     ft.TextButton("Copy", icon=ft.Icons.COPY, on_click=self.act(self.copy_console)),
-                    ft.IconButton(ft.Icons.CLOSE, tooltip="Hide (F12)", on_click=self.act(self.toggle_console))]),
-            ft.Container(self.console_list, bgcolor="#1e1e1e", border_radius=10, expand=True),
-        ], spacing=4), height=s.window.console_height, visible=False,
-            padding=ft.Padding(left=12, top=0, right=12, bottom=8))
+                    ft.IconButton(ft.Icons.CLOSE, tooltip="Hide (F12)", on_click=self.act(self.toggle_console))],
+                   height=28),
+            ft.Container(self.console_list, bgcolor="#1e1e1e", border_radius=6, expand=True),
+        ], spacing=2), height=s.window.console_height, visible=False,
+            padding=ft.Padding(left=4, top=0, right=4, bottom=4))
 
         # status bar
         self.counts_text = ft.Text("", size=12)
@@ -318,12 +342,12 @@ class ImageToolApp:
                                           style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=8)))
         self.last_message = ft.Text("", size=12, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
         status = ft.Container(ft.Row([
-            self.counts_text, ft.VerticalDivider(width=16), self.library_status, self.retry_button,
+            self.counts_text, ft.VerticalDivider(width=12), self.library_status, self.retry_button,
             ft.Container(ft.GestureDetector(self.last_message, on_tap=self.act(self.show_console),
                                             mouse_cursor=ft.MouseCursor.CLICK),
                          expand=True, alignment=ft.Alignment.CENTER_RIGHT, tooltip="Click to open the console"),
-        ], height=26, spacing=4), bgcolor=ft.Colors.SURFACE_CONTAINER,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=3))
+        ], height=20, spacing=4), bgcolor=ft.Colors.SURFACE_CONTAINER,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=1))
 
         return ft.Column([header, toolbar, body, self.console_panel, status], spacing=0, expand=True,
                          visible=False)
@@ -359,8 +383,8 @@ class ImageToolApp:
                                  overflow=ft.TextOverflow.ELLIPSIS),
                 trailing=ft.IconButton(ft.Icons.CLOSE, tooltip="Remove from list (the folder is not touched)",
                                        on_click=self.act(self.remove_workspace, folder)),
-                on_click=self.act(self.open_workspace, folder), shape=ft.RoundedRectangleBorder(radius=10),
-                disabled=not exists))
+                on_click=self.act(self.open_workspace, folder), shape=ft.RoundedRectangleBorder(radius=8),
+                dense=True, disabled=not exists))
         if not tiles:
             tiles = [ft.Container(ft.Text("No workspaces yet – click “Add folder…” to choose one.",
                                           color=ft.Colors.ON_SURFACE_VARIANT), padding=16)]
@@ -404,15 +428,15 @@ class ImageToolApp:
             self.filter_buttons.selected = ["all"]
 
     def _make_row(self, index: int, name: str) -> ft.Container:
-        chip = ft.Container(width=64, alignment=ft.Alignment.CENTER)
-        marker = ft.Text("", width=16, text_align=ft.TextAlign.CENTER, weight=ft.FontWeight.BOLD,
+        chip = ft.Container(width=56, alignment=ft.Alignment.CENTER)
+        marker = ft.Text("", width=12, text_align=ft.TextAlign.CENTER, weight=ft.FontWeight.BOLD,
                          color=ORANGE)
-        text = ft.Text(name, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
+        text = ft.Text(name, size=13, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
         icon = ft.Icon(ft.Icons.MOVIE_OUTLINED if core.is_video(name) else
                        ft.Icons.RAW_ON if fileops.is_raw(name) else ft.Icons.IMAGE_OUTLINED,
                        size=16, color=ft.Colors.ON_SURFACE_VARIANT)
-        return ft.Container(ft.Row([chip, marker, icon, text], spacing=6), data=name, height=ROW_HEIGHT - 4,
-                            border_radius=8, padding=ft.Padding.symmetric(horizontal=8),
+        return ft.Container(ft.Row([chip, marker, icon, text], spacing=4), data=name, height=ROW_HEIGHT - 2,
+                            border_radius=5, padding=ft.Padding.symmetric(horizontal=4),
                             on_click=self._row_click(name))
 
     def _row_click(self, name: str):
@@ -430,8 +454,8 @@ class ImageToolApp:
         chip_box, marker, _, text = row.content.controls
         tag = s.chip(name)
         chip_box.content = ft.Container(
-            ft.Text(core.TAG_LABELS[tag], size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.W_600),
-            bgcolor=TAG_COLORS[tag], border_radius=10, alignment=ft.Alignment.CENTER, height=20) if tag else None
+            ft.Text(core.TAG_LABELS[tag], size=10, color=ft.Colors.WHITE, weight=ft.FontWeight.W_600),
+            bgcolor=TAG_COLORS[tag], border_radius=8, alignment=ft.Alignment.CENTER, height=16) if tag else None
         status = s.statuses.get(name)
         marker.value = core.DUP_MARKERS.get(status, "")
         tagged = bool(s.tags.get(name))
@@ -456,11 +480,11 @@ class ImageToolApp:
         if index < 0:
             return
         top, height = self._scroll
-        y = 4 + index * ROW_HEIGHT
+        y = index * ROW_HEIGHT
         if y < top:
-            await self.file_list.scroll_to(offset=y - 4)
+            await self.file_list.scroll_to(offset=y)
         elif y + ROW_HEIGHT > top + height:
-            await self.file_list.scroll_to(offset=y + ROW_HEIGHT - height + 8)
+            await self.file_list.scroll_to(offset=y + ROW_HEIGHT - height)
 
     def on_drag_handle(self, e):
         width = (self.list_pane.width or 360) + (e.primary_delta or 0)
@@ -497,12 +521,14 @@ class ImageToolApp:
                 self._style_row(row, row.data, selected)
         name = s.selected
         if name is None:
+            self.window_button.visible = False
             self.stop_videos()
             hint = ("Only RAW files here – no preview." if s.filenames else
                     "No files match the search or filter." if s.all_files else "")
             self.show_empty(hint)
             return
         self.page.run_task(self.scroll_to_selection)
+        self.window_button.visible = core.is_video(name) and mpv is not None
         if s.compare is not None:
             self.show_compare(full)
         elif core.is_video(name):
@@ -576,7 +602,7 @@ class ImageToolApp:
         self.preview_area.content = ft.Image(src=data, fit=ft.BoxFit.CONTAIN, gapless_playback=True,
                                              filter_quality=ft.FilterQuality.HIGH)
         self.preview_area.alignment = ft.Alignment.CENTER
-        self.preview_area.padding = 12
+        self.preview_area.padding = 4
         self.render_caption(name, f"{size[0]}x{size[1]}")
 
     def _preload(self, name: str):
@@ -598,11 +624,15 @@ class ImageToolApp:
 
     # ---------- videos ----------
 
-    def _make_video(self, path: str, muted: bool = False) -> ft.Control:
+    def _make_video(self, path: str, muted: bool = False, on_load=None) -> ft.Control:
         if fv is None:
             return ft.Text("Video playback needs the flet-video package.", color=PREVIEW_FG)
+        # On Linux the inline player renders in software (no EGL under GTK/X11); decoding on the CPU
+        # is then cheaper than VA-API, whose frames would have to be copied back anyway.
+        config = fv.VideoConfiguration(hardware_decoding_api="no") if sys.platform.startswith("linux") else None
         return fv.Video(playlist=[fv.VideoMedia(path)], autoplay=True, muted=muted, expand=True,
-                        fill_color=PREVIEW_BG, filter_quality=ft.FilterQuality.HIGH)
+                        fill_color=PREVIEW_BG, filter_quality=ft.FilterQuality.MEDIUM,
+                        configuration=config, on_load=on_load)
 
     def show_video(self, path: str):
         self.stop_videos()
@@ -614,10 +644,50 @@ class ImageToolApp:
     def stop_videos(self):
         self.video = None
         self.videos = []
+        self._compare_video_for = None
         if isinstance(self.preview_area.content, ft.Control) and self.preview_area.content is not None:
             if fv is not None and (isinstance(self.preview_area.content, fv.Video) or
                                    isinstance(self.preview_area.content, ft.Row)):
                 self.preview_area.content = None
+
+    async def _sync_videos(self, e=None):
+        """The library copy starts later: restart both together so they run side by side."""
+        for video in self.videos:
+            try:
+                await video.seek(ft.Duration(milliseconds=0))
+            except Exception:
+                pass
+
+    def play_in_window(self):
+        """Play the selected video in a separate mpv window (GPU output: smooth)."""
+        s = self.session
+        name = s.selected
+        if not (name and core.is_video(name)):
+            return
+        if mpv is None:
+            s.log("Play in window needs libmpv and the python-mpv package.", "warning")
+            return
+        self.close_player()
+        self.page.run_task(self._pause_videos)
+        try:
+            player = mpv.MPV(input_default_bindings=True, input_vo_keyboard=True, osc=True,
+                             title=f"{name} – {APP_TITLE}", keep_open="no", force_window="yes")
+            player.play(os.path.join(s.folder, name))
+            self.player = player
+        except Exception as e:
+            s.log(f"Could not open the player window: {e}", "error")
+
+    def close_player(self):
+        player, self.player = self.player, None
+        if player is not None:  # terminate() waits for the player thread: not on the event loop
+            threading.Thread(target=player.terminate, daemon=True).start()
+
+    async def _pause_videos(self):
+        for video in self.videos:
+            try:
+                await video.pause()
+            except Exception:
+                pass
 
     async def toggle_pause(self):
         for video in self.videos:
@@ -646,15 +716,16 @@ class ImageToolApp:
         entry = c.entry
         lib_details = "   ·   ".join(p for p in (core.format_size(entry.size), entry.resolution, entry.taken) if p)
         if core.is_video(name):
-            if full or not self.videos:
+            if full or self._compare_video_for != name:
                 self.stop_videos()
                 own = self._make_video(os.path.join(s.folder, name))
                 self.videos = [own] if fv is not None else []
+                self._compare_video_for = name
                 self._compare_panes = (self._pane("This workspace", own, s.file_line(name)),
                                        self._pane("Library", ft.ProgressRing(width=32, height=32),
                                                   f"{entry.path}\n{lib_details}"))
             if c.library_video and len(self.videos) == 1:
-                lib = self._make_video(c.library_video, muted=True)
+                lib = self._make_video(c.library_video, muted=True, on_load=self._sync_videos)
                 self.videos.append(lib)
                 self._compare_panes[1].content.controls[1].content = lib
             elif c.message:
@@ -683,19 +754,19 @@ class ImageToolApp:
             self._compare_panes = (
                 self._pane("This workspace", own_view, s.file_line(name, resolution) + (f"\n{taken}" if taken else "")),
                 self._pane("Library", lib_view, f"{entry.path}\n{lib_details}"))
-        self.preview_area.content = ft.Row(list(self._compare_panes), spacing=8, expand=True,
+        self.preview_area.content = ft.Row(list(self._compare_panes), spacing=4, expand=True,
                                            vertical_alignment=ft.CrossAxisAlignment.STRETCH)
-        self.preview_area.padding = 8
+        self.preview_area.padding = 4
         self.caption.value = c.info
 
     @staticmethod
     def _pane(title: str, content: ft.Control, caption: str) -> ft.Container:
         return ft.Container(ft.Column([
-            ft.Text(title, weight=ft.FontWeight.W_600, color=PREVIEW_FG, text_align=ft.TextAlign.CENTER),
+            ft.Text(title, size=12, weight=ft.FontWeight.W_600, color=PREVIEW_FG, text_align=ft.TextAlign.CENTER),
             ft.Container(content, expand=True, alignment=ft.Alignment.CENTER),
-            ft.Text(caption, size=12, color=PREVIEW_MUTED, selectable=True),
-        ], spacing=6, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), expand=True, bgcolor="#202026",
-            border_radius=10, padding=10)
+            ft.Text(caption, size=11, color=PREVIEW_MUTED, selectable=True),
+        ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), expand=True, bgcolor="#202026",
+            border_radius=6, padding=4)
 
     # ---------- library ----------
 
@@ -874,6 +945,8 @@ class ImageToolApp:
             s.toggle_compare()
         elif key == "D":
             s.next_duplicate()
+        elif key == "Enter":
+            self.play_in_window()
         elif key in (" ", "Space"):
             await self.toggle_pause()
         elif key == "Arrow Left":
@@ -892,6 +965,7 @@ class ImageToolApp:
                 w.width, w.height = int(win.width), int(win.height)
                 if win.left is not None and win.top is not None:
                     w.left, w.top = int(win.left), int(win.top)
+            self.close_player()
             self.session.shutdown()
             await win.destroy()
 

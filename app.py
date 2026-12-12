@@ -918,7 +918,6 @@ class ImageToolApp:
         c = s.compare
         name = c.filename
         entry = c.entry
-        lib_details = "   ·   ".join(p for p in (core.format_size(entry.size), entry.resolution, entry.taken) if p)
         if core.is_video(name):
             if full or self._compare_video_for != name:
                 self.stop_videos(keep=True)
@@ -936,9 +935,9 @@ class ImageToolApp:
                     own = self._make_video(own_path)
                     self.videos = [own] if fv is not None else []
                 self._compare_video_for = name
-                self._compare_panes = (self._pane("This workspace", own, s.file_line(name)),
-                                       self._pane("Library", ft.ProgressRing(width=32, height=32),
-                                                  f"{entry.path}\n{lib_details}"))
+                own_caption, lib_caption = s.compare_captions(name, entry)
+                self._compare_panes = (self._pane("This workspace", own, own_caption),
+                                       self._pane("Library", ft.ProgressRing(width=32, height=32), lib_caption))
             lib_slot = self._compare_panes[1].content.controls[1]
             if c.library_video and self.native_mode == "compare" and len(self.native_active) == 1:
                 lead = self.native_active[0]
@@ -975,9 +974,9 @@ class ImageToolApp:
                 lib_view = ft.Text(c.message, color=PREVIEW_FG, text_align=ft.TextAlign.CENTER)
             else:
                 lib_view = ft.ProgressRing(width=32, height=32)
-            self._compare_panes = (
-                self._pane("This workspace", own_view, s.file_line(name, resolution) + (f"\n{taken}" if taken else "")),
-                self._pane("Library", lib_view, f"{entry.path}\n{lib_details}"))
+            own_caption, lib_caption = s.compare_captions(name, entry, resolution, taken)
+            self._compare_panes = (self._pane("This workspace", own_view, own_caption),
+                                   self._pane("Library", lib_view, lib_caption))
         self.preview_area.content = ft.Row(list(self._compare_panes), spacing=4, expand=True,
                                            vertical_alignment=ft.CrossAxisAlignment.STRETCH)
         self.preview_area.padding = 4
@@ -991,8 +990,10 @@ class ImageToolApp:
                                  text_align=ft.TextAlign.CENTER), height=PANE_TITLE_H,
                          alignment=ft.Alignment.CENTER),
             ft.Container(content, expand=True, alignment=ft.Alignment.CENTER),
+            # a long path is cut off at the end: the tooltip shows it whole
             ft.Container(ft.Text(caption, size=11, color=PREVIEW_MUTED, selectable=True, no_wrap=True,
-                                 overflow=ft.TextOverflow.ELLIPSIS, max_lines=2), height=PANE_CAPTION_H),
+                                 overflow=ft.TextOverflow.ELLIPSIS, max_lines=2), height=PANE_CAPTION_H,
+                         tooltip=caption),
         ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), expand=True, bgcolor="#202026",
             border_radius=6, padding=4)
 

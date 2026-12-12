@@ -305,6 +305,19 @@ def test_compare_loads_the_library_image_lazily_with_cache(lib_session, folder, 
     assert not s.compare_on
 
 
+def test_compare_captions_show_both_full_paths(lib_session, lib, folder):
+    s = lib_session
+    s.open_workspace(str(folder))
+    s.toggle_compare()
+    own, lib_caption = s.compare_captions("IMG_1.jpg", s.compare.entry, "64x48", "2026-07-01")
+    own_path, own_details = own.split("\n")
+    lib_path, lib_details = lib_caption.split("\n")
+    assert own_path == os.path.join(str(folder), "IMG_1.jpg")
+    assert lib_path == os.path.join(lib, "2026", "07", "IMG_1.jpg") and os.path.isfile(lib_path)
+    assert "64x48" in own_details and "2026-07-01" in own_details and "B" in own_details  # size
+    assert "B" in lib_details
+
+
 def test_compare_reports_a_missing_library_file(lib_session, lib, folder):
     os.remove(os.path.join(lib, "2026", "07", "IMG_1.jpg"))
     s = lib_session

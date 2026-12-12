@@ -503,6 +503,20 @@ class Session:
 
     # -- details of the selected file --
 
+    def compare_captions(self, name: str, entry: "library.LibraryFile", resolution: str = "",
+                         taken: str = "") -> Tuple[str, str]:
+        """The captions of the two compare panes: full path, then size · resolution · date.
+        The library path is put together from the settings: the share is not touched."""
+        try:
+            size = format_size(os.path.getsize(os.path.join(self.folder, name)))
+        except OSError:
+            size = ""
+        own = os.path.join(self.folder, name) + "\n" + "   ·   ".join(p for p in (size, resolution, taken) if p)
+        lib_path = os.path.join(self.lib_settings.path, *entry.path.split("/"))
+        lib = lib_path + "\n" + "   ·   ".join(
+            p for p in (format_size(entry.size), entry.resolution, entry.taken) if p)
+        return own, lib
+
     def file_line(self, name: str, resolution: str = "") -> str:
         try:
             size = format_size(os.path.getsize(os.path.join(self.folder, name)))

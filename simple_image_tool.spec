@@ -16,7 +16,9 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=[('assets/icon.png', 'assets')],  # window icon, loaded at runtime
-    hiddenimports=['PIL._tkinter_finder'],  # needed by ImageTk, PyInstaller misses it
+    # PIL._tkinter_finder: needed by ImageTk, PyInstaller misses it.
+    # psycopg_binary: psycopg loads its compiled part (with libpq) dynamically.
+    hiddenimports=['PIL._tkinter_finder', 'psycopg_binary'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

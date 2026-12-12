@@ -252,3 +252,83 @@ def test_open_in_file_browser_restores_library_path_when_frozen(monkeypatch, pop
     fileops.open_in_file_browser("/photos")
     env = popen_calls[0][1]["env"]
     assert env["LD_LIBRARY_PATH"] == "/usr/local/lib" and "LD_LIBRARY_PATH_ORIG" not in env
+
+
+# ---------- set_tag ----------
+
+def test_set_tag_adds_without_toggling_and_replaces():
+    tags = {"a.jpg": [TAG_OUTTAKE], "b.jpg": [TAG_DELETE]}
+    added = fileops.set_tag(tags, ["a.jpg", "b.jpg", "c.jpg"], TAG_DELETE, replaces=[TAG_OUTTAKE])
+    assert tags == {"a.jpg": [TAG_DELETE], "b.jpg": [TAG_DELETE], "c.jpg": [TAG_DELETE]}
+    assert added == ["a.jpg", "c.jpg"]
+
+
+# ---------- library index ----------
+
+class Entry:
+    def __init__(self, hash, path=""):
+        self.hash, self.path = hash, path
+
+
+def test_walk_media_lists_media_recursively_and_skips_hidden(tmp_path):
+    write(str(tmp_path / "a.jpg"), b"1")
+    write(str(tmp_path / "2026" / "07" / "b.NEF"), b"22")
+    write(str(tmp_path / "2026" / "clip.mp4"), b"333")
+    write(str(tmp_path / "notes.txt"))
+    write(str(tmp_path / ".hidden" / "c.jpg"))
+    write(str(tmp_path / ".d.jpg"))
+    found = {rel: size for rel, size, mtime in fileops.walk_media(str(tmp_path))}
+    assert found == {"a.jpg": 1, "2026/07/b.NEF": 2, "2026/clip.mp4": 3}
+
+
+def test_walk_media_can_be_cancelled(tmp_path):
+    for i in range(5):
+        write(str(tmp_path / f"d{i}" / "x.jpg"))
+    assert list(fileops.walk_media(str(tmp_path), cancelled=lambda: True)) == []
+
+
+def test_walk_media_missing_root_yields_nothing(tmp_path):
+    assert list(fileops.walk_media(str(tmp_path / "gone"))) == []
+
+
+def test_plan_rescan_finds_new_changed_and_removed():
+    found = {"same.jpg": (10, 1.0), "grown.jpg": (11, 1.0), "touched.jpg": (5, 9.0),
+             "new.jpg": (1, 1.0), "rounded.jpg": (7, 2.0004)}
+    indexed = {"same.jpg": (10, 1.0), "grown.jpg": (10, 1.0), "touched.jpg": (5, 1.0),
+               "gone.jpg": (3, 1.0), "rounded.jpg": (7, 2.0)}
+    to_hash, to_remove = fileops.plan_rescan(found, indexed)
+    assert to_hash == ["grown.jpg", "new.jpg", "touched.jpg"]
+    assert to_remove == ["gone.jpg"]
+
+
+def test_file_units_groups_jpg_and_raw():
+    assert fileops.file_units(["IMG_1.jpg", "IMG_1.NEF", "IMG_2.jpg"]) == {
+        "IMG_1": ["IMG_1.jpg", "IMG_1.NEF"], "IMG_2": ["IMG_2.jpg"]}
+
+
+def test_classify_files_size_first_then_hash():
+    hashed = []
+
+    def hash_of(name):
+        hashed.append(name)
+        return {"dup.jpg": "h1", "same_size.jpg": "other"}[name]
+
+    lib = Entry("h1", "ALL/dup.jpg")
+    result = fileops.classify_files({"dup.jpg": 100, "same_size.jpg": 100, "unique.jpg": 7},
+                                    {100: [lib]}, hash_of)
+    assert result == {"dup.jpg": lib, "same_size.jpg": None, "unique.jpg": None}
+    assert sorted(hashed) == ["dup.jpg", "same_size.jpg"]  # no size match: never hashed
+
+
+def test_classify_files_unreadable_file_is_not_a_duplicate():
+    assert fileops.classify_files({"a.jpg": 1}, {1: [Entry("")]}, lambda n: "") == {"a.jpg": None}
+
+
+def test_unit_statuses_treat_jpg_and_raw_as_one():
+    names = ["IMG_1.jpg", "IMG_1.NEF", "IMG_2.jpg", "IMG_2.NEF", "IMG_3.jpg"]
+    matches = {"IMG_1.jpg": Entry("a"), "IMG_1.NEF": Entry("b"), "IMG_2.jpg": Entry("c"),
+               "IMG_2.NEF": None, "IMG_3.jpg": None}
+    assert fileops.unit_statuses(names, matches) == {
+        "IMG_1.jpg": fileops.DUP, "IMG_1.NEF": fileops.DUP,
+        "IMG_2.jpg": fileops.PARTIAL, "IMG_2.NEF": fileops.PARTIAL,
+        "IMG_3.jpg": fileops.NEW}

@@ -6,9 +6,14 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 Tags = Dict[str, List[str]]
+
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.nef')
+VIDEO_EXTENSIONS = ('.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts',
+                    '.mpg', '.mpeg', '.wmv', '.3gp')
+MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
 
 TAG_OUTTAKE = "outtakes"
 TAG_DELETE = "delete"
@@ -96,6 +101,111 @@ def toggle_tag(tags: Tags, filenames: List[str], filename: str, tag: str,
         if not file_tags:
             del tags[fname]
     return group
+
+
+def set_tag(tags: Tags, names: Iterable[str], tag: str, replaces: Iterable[str] = ()) -> List[str]:
+    """Put `tag` on every file in `names` (no toggling), removing the tags in `replaces`.
+    Returns the names that did not carry the tag before."""
+    replaces = list(replaces)
+    added = []
+    for name in names:
+        file_tags = tags.setdefault(name, [])
+        file_tags[:] = [t for t in file_tags if t not in replaces]
+        if tag not in file_tags:
+            file_tags.append(tag)
+            added.append(name)
+    return added
+
+
+# ---------- library index (duplicate check) ----------
+
+DUP = "dup"          # the whole unit (e.g. JPG + RAW) is in the library
+PARTIAL = "partial"  # some files of the unit are in the library, others are not
+NEW = "new"          # nothing of the unit is in the library
+
+
+def is_media(filename: str) -> bool:
+    return filename.lower().endswith(MEDIA_EXTENSIONS)
+
+
+def walk_media(root: str, cancelled: Callable[[], bool] = lambda: False
+               ) -> Iterator[Tuple[str, int, float]]:
+    """Every media file below `root` as (relative path with "/" separators, size, mtime).
+    Hidden files and folders are skipped. Folders that cannot be read are skipped too.
+    Stops early when `cancelled()` returns True."""
+    stack = [""]
+    while stack and not cancelled():
+        rel_dir = stack.pop()
+        try:
+            with os.scandir(os.path.join(root, rel_dir) if rel_dir else root) as entries:
+                items = sorted(entries, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in items:
+            if entry.name.startswith("."):
+                continue
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(rel)
+                elif entry.is_file() and is_media(entry.name):
+                    st = entry.stat()
+                    yield rel, st.st_size, st.st_mtime
+            except OSError:
+                continue
+
+
+def _same_stat(a: Tuple[int, float], b: Tuple[int, float]) -> bool:
+    # mtimes compared to the millisecond: some file systems and databases round them
+    return a[0] == b[0] and abs(a[1] - b[1]) < 0.001
+
+
+def plan_rescan(found: Dict[str, Tuple[int, float]], indexed: Dict[str, Tuple[int, float]]
+                ) -> Tuple[List[str], List[str]]:
+    """Compare the files on disk with the index (both: path -> (size, mtime)).
+    Returns (to_hash, to_remove): new or changed files, and files that are gone."""
+    to_hash = sorted(p for p, stat in found.items()
+                     if p not in indexed or not _same_stat(stat, indexed[p]))
+    to_remove = sorted(p for p in indexed if p not in found)
+    return to_hash, to_remove
+
+
+def file_units(filenames: Iterable[str]) -> Dict[str, List[str]]:
+    """Files grouped by base name (IMG_1.jpg + IMG_1.NEF), like tagging groups them."""
+    units: Dict[str, List[str]] = {}
+    for name in filenames:
+        units.setdefault(os.path.splitext(name)[0], []).append(name)
+    return units
+
+
+def classify_files(sizes: Dict[str, int], candidates_by_size: Dict[int, list],
+                   hash_of: Callable[[str], str]) -> Dict[str, Optional[object]]:
+    """Find each file's copy in the library: size first (cheap), then the hash to confirm.
+    `candidates_by_size` maps a size to index entries (anything with a .hash);
+    `hash_of(name)` is only called for files whose size occurs in the library.
+    Returns name -> matching entry, or None for files not in the library."""
+    result: Dict[str, Optional[object]] = {}
+    for name, size in sizes.items():
+        candidates = candidates_by_size.get(size, [])
+        match = None
+        if candidates:
+            digest = hash_of(name)
+            if digest:
+                match = next((c for c in candidates if c.hash == digest), None)
+        result[name] = match
+    return result
+
+
+def unit_statuses(filenames: Iterable[str], matches: Dict[str, Optional[object]]) -> Dict[str, str]:
+    """DUP / PARTIAL / NEW per file, the same for every file of a unit, so a JPG and
+    its RAW are treated as one. Files missing from `matches` count as not in the library."""
+    statuses = {}
+    for members in file_units(filenames).values():
+        found = sum(1 for m in members if matches.get(m) is not None)
+        status = DUP if found == len(members) else PARTIAL if found else NEW
+        for m in members:
+            statuses[m] = status
+    return statuses
 
 
 # ---------- navigation ----------

@@ -11,6 +11,23 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-22.04
+    # throwaway database for the PostgreSQL index tests (emptied by the tests)
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: imagetool_test
+          POSTGRES_USER: imagetool
+          POSTGRES_PASSWORD: ci-test-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_PG_HOST: localhost
+      TEST_PG_PORT: "5432"
+      TEST_PG_DB: imagetool_test
+      TEST_PG_USER: imagetool
+      TEST_PG_PASSWORD: ci-test-only
     steps:
       - uses: actions/checkout@v4
 
@@ -22,7 +39,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb
 
       - name: Install Python dependencies
-        run: pip install pillow pytest
+        run: pip install pillow pytest "psycopg[binary]"
 
       - name: Run tests (GUI tests on a virtual display)
         run: xvfb-run -a pytest -q -rs

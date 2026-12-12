@@ -332,3 +332,43 @@ def test_unit_statuses_treat_jpg_and_raw_as_one():
         "IMG_1.jpg": fileops.DUP, "IMG_1.NEF": fileops.DUP,
         "IMG_2.jpg": fileops.PARTIAL, "IMG_2.NEF": fileops.PARTIAL,
         "IMG_3.jpg": fileops.NEW}
+
+
+# ---------- rotation (view only) ----------
+
+def test_rotate_turns_and_forgets_upright():
+    rotations = {}
+    assert fileops.rotate(rotations, "a.jpg", 90) == 90
+    assert fileops.rotate(rotations, "a.jpg", 90) == 180
+    assert fileops.rotate(rotations, "b.jpg", -90) == 270
+    assert rotations == {"a.jpg": 180, "b.jpg": 270}
+    fileops.rotate(rotations, "a.jpg", 180)
+    assert rotations == {"b.jpg": 270}
+
+
+def test_rotations_roundtrip_and_file_removed_when_empty(tmp_path):
+    path = str(tmp_path / fileops.ROTATION_FILENAME)
+    assert fileops.load_rotations(path) == ({}, "")
+    fileops.save_rotations(path, {"b.jpg": 270, "a.jpg": 90})
+    assert fileops.load_rotations(path) == ({"a.jpg": 90, "b.jpg": 270}, "")
+    fileops.save_rotations(path, {})
+    assert not os.path.exists(path)
+
+
+def test_load_rotations_ignores_bad_entries(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text('{"a.jpg": 450, "b.jpg": 45, "c.jpg": "90", "d.jpg": true, "e.jpg": 0}')
+    assert fileops.load_rotations(str(path)) == ({"a.jpg": 90}, "")
+    path.write_text("{broken")
+    rotations, error = fileops.load_rotations(str(path))
+    assert rotations == {} and "r.json" in error
+
+
+def test_carry_rotations_into_target_folder(tmp_path):
+    target = tmp_path / "OUTTAKES"
+    target.mkdir()
+    fileops.save_rotations(str(target / fileops.ROTATION_FILENAME), {"old.jpg": 180})
+    rotations = {"a.jpg": 90, "b.jpg": 270}
+    assert fileops.carry_rotations(rotations, ["a.jpg", "c.jpg"], str(target)) == ""
+    assert rotations == {"b.jpg": 270}
+    assert fileops.load_rotations(str(target / fileops.ROTATION_FILENAME))[0] == {"old.jpg": 180, "a.jpg": 90}

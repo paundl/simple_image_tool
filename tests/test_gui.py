@@ -274,17 +274,29 @@ def test_move_files_without_tags(app, folder):
 def test_open_folder_menu_opens_current_folder(app, folder, monkeypatch):
     opened = []
     monkeypatch.setattr(main.fileops, "open_in_file_browser", opened.append)
-    menubar = app.root.nametowidget(app.root.cget("menu"))
-    labels = [menubar.entrycget(i, "label") if menubar.type(i) != "tearoff" else None
-              for i in range(menubar.index("end") + 1)]
-    assert "Open folder" in labels
-
-    menubar.invoke(labels.index("Open folder"))
-    assert opened == [] and "Please open a folder first." in console(app)
-
+    app.root.update()
+    assert not app.open_folder_button.winfo_ismapped()  # workspace screen: no button
     app.open_workspace(str(folder))
-    menubar.invoke(labels.index("Open folder"))
+    app.root.update()
+    button = app.open_folder_button
+    assert button.winfo_ismapped() and "Open folder" in button.cget("text")
+    assert button.winfo_y() < app.file_list.winfo_y()      # on top of the file list
+    button.invoke()
     assert opened == [str(folder)]
+    app.show_workspace_screen()
+    app.root.update()
+    assert not button.winfo_ismapped()
+
+
+def test_settings_menu_sits_at_the_right_end(app):
+    app.root.update()
+    buttons = {w.cget("text"): w for w in app.menu_bar.winfo_children()}
+    assert list(buttons) == ["File", "Actions", "Settings"]
+    right_end = app.menu_bar.winfo_width()
+    settings = buttons["Settings"]
+    assert settings.winfo_x() + settings.winfo_width() >= right_end - 5
+    assert all(b.winfo_x() < settings.winfo_x() for t, b in buttons.items() if t != "Settings")
+    assert app.menus["Settings"].entrycget(0, "label") == "Library…"
 
 
 def test_open_folder_reports_errors(app, folder, monkeypatch):
@@ -670,3 +682,168 @@ def test_scan_runs_in_background_and_can_be_cancelled(lib_setup, lib_app, monkey
     release.set()
     wait_until(lib_app, lambda: lib_app.scan_cancel is None)
     assert "Library scan cancelled" in console(lib_app)
+
+
+# ---------- rotation (view only) ----------
+
+def shown_size(label):
+    image = label.cget("image")
+    return (int(label.tk.call("image", "width", image)), int(label.tk.call("image", "height", image)))
+
+
+def test_rotate_portrait_image_view_only(app, folder):
+    before = (folder / "IMG_1.jpg").read_bytes()
+    app.open_workspace(str(folder))                      # IMG_1.jpg is 40x30, landscape
+    w, h = shown_size(app.preview_label)
+    assert w > h
+    press(app, "r")
+    w, h = shown_size(app.preview_label)
+    assert h > w                                         # shown upright now
+    assert "rotated 90°" in app.info_label.cget("text") and "30x40" in app.info_label.cget("text")
+    assert (folder / "IMG_1.jpg").read_bytes() == before  # the file is untouched
+    assert json.loads((folder / ".image_rotation.json").read_text()) == {"IMG_1.jpg": 90}
+
+    app.open_workspace(str(folder))                      # remembered
+    assert app.rotations == {"IMG_1.jpg": 90}
+    w, h = shown_size(app.preview_label)
+    assert h > w
+    press(app, "R")                                      # back to upright: the file goes away
+    assert app.rotations == {} and not (folder / ".image_rotation.json").exists()
+
+
+def test_rotate_is_for_images_only(app, folder):
+    app.open_workspace(str(folder))
+    app.file_list.select(1)                              # IMG_1.NEF, without going through the skip
+    app.rotate_image(90)
+    assert app.rotations == {} and "images only" in console(app)
+
+
+def test_moved_files_keep_their_rotation(app, folder):
+    app.open_workspace(str(folder))
+    press(app, "r")                                      # IMG_1.jpg
+    press(app, "1")
+    app.move_outtakes()
+    assert app.rotations == {}
+    assert json.loads((folder / "OUTTAKES" / ".image_rotation.json").read_text()) == {"IMG_1.jpg": 90}
+    assert not (folder / ".image_rotation.json").exists()
+
+
+def test_compare_shows_library_copy_with_the_same_rotation(lib_app, folder):
+    open_and_check(lib_app, folder)
+    wait_until(lib_app, lambda: lib_app.lib_state.library)
+    select(lib_app, 0)                                   # IMG_1.jpg, in the library
+    press(lib_app, "r")
+    lib_app.toggle_compare()
+    lib_label = lib_app.compare_panes["library"][0]
+    wait_until(lib_app, lambda: lib_label.cget("image"))
+    for side in ("workspace", "library"):
+        w, h = shown_size(lib_app.compare_panes[side][0])
+        assert h > w, side
+
+
+# ---------- compare mode with videos ----------
+
+class FakePlayer:
+    """Stands in for an mpv player: records what the app asks it to do."""
+
+    def __init__(self, frame):
+        self.frame, self.calls = frame, []
+        self.pause, self.time_pos, self.duration = False, 12.5, 60.0
+
+    def play(self, path):
+        self.calls.append(("play", os.path.basename(path)))
+
+    def loadfile(self, path, **options):
+        self.calls.append(("loadfile", os.path.basename(path), options))
+
+    def seek(self, seconds, reference):
+        self.calls.append(("seek", seconds, reference))
+
+    def command(self, name):
+        self.calls.append((name,))
+
+    def terminate(self):
+        pass
+
+
+@pytest.fixture
+def video_lib(lib_setup, folder):
+    """The library fixture plus clip.mp4, in the workspace and in the library."""
+    (folder / "clip.mp4").write_bytes(b"video bytes")
+    copy_into_library(lib_setup, folder, "clip.mp4", "videos/clip.mp4")
+    settings = library.LibrarySettings.load(main.config_dir())
+    with settings.open_store() as store:
+        library.scan_library(lib_setup, store, threading_event())
+    return lib_setup
+
+
+@pytest.fixture
+def fake_players(monkeypatch):
+    made = []
+
+    def make(self, frame):
+        made.append(FakePlayer(frame))
+        return made[-1]
+    monkeypatch.setattr(main.ImageBrowserApp, "_make_player", make)
+    return made
+
+
+def mapped(widget):
+    return bool(widget.winfo_manager())
+
+
+def test_jumping_from_image_compare_to_a_video_shows_one_view(lib_setup, app_factory, folder, fake_players):
+    (folder / "zz_new.mp4").write_bytes(b"not in the library")
+    app = app_factory()
+    open_and_check(app, folder)
+    wait_until(app, lambda: app.lib_state.library)
+    select(app, 0)                                       # IMG_1.jpg: split view
+    app.toggle_compare()
+    assert mapped(app.compare_frame)
+    select(app, app.filenames.index("zz_new.mp4"))       # a video that is not in the library
+    assert not mapped(app.compare_frame)                 # the split view is gone ...
+    assert mapped(app.video_panel) and mapped(app.video_controls)  # ... only the video is shown
+    select(app, 0)                                       # back to an image pair
+    assert mapped(app.compare_frame) and not mapped(app.video_panel)
+    assert not mapped(app.video_controls)
+
+
+def test_compare_mode_plays_video_pair_side_by_side(video_lib, app_factory, folder, fake_players):
+    app = app_factory()
+    open_and_check(app, folder)
+    wait_until(app, lambda: app.lib_state.library)
+    assert app.statuses["clip.mp4"] == "dup"
+    app.toggle_compare()
+    select(app, app.filenames.index("clip.mp4"))
+    assert mapped(app.compare_frame) and not mapped(app.video_panel)
+    assert all(mapped(app.compare_videos[side]) for side in ("workspace", "library"))
+    workspace = app.compare_players["workspace"]
+    assert workspace.calls[-1] == ("play", "clip.mp4")
+    wait_until(app, lambda: "library" in app.compare_players and app.compare_players["library"].calls)
+    lib_player = app.compare_players["library"]
+    assert lib_player.calls[-1] == ("loadfile", "clip.mp4", {"start": "12.50", "mute": "yes", "pause": "no"})
+    assert "library copy muted" in app.info_label.cget("text")
+    assert "videos/clip.mp4" in app.compare_panes["library"][1].cget("text")
+
+    press(app, "space")                                  # pauses both
+    assert workspace.pause and lib_player.pause
+    press(app, "Right")                                  # seeks both
+    assert workspace.calls[-1] == lib_player.calls[-1] == ("seek", 5, "relative")
+
+    select(app, app.filenames.index("IMG_1.jpg"))        # an image pair: the videos stop
+    assert ("stop",) in workspace.calls and ("stop",) in lib_player.calls
+    assert not any(mapped(app.compare_videos[s]) for s in ("workspace", "library"))
+    assert mapped(app.compare_panes["library"][0]) and app.active_players == []
+
+
+def test_compare_video_missing_in_library(video_lib, app_factory, folder, fake_players):
+    os.remove(os.path.join(video_lib, "videos", "clip.mp4"))
+    app = app_factory()
+    open_and_check(app, folder)
+    wait_until(app, lambda: app.lib_state.library)
+    app.toggle_compare()
+    select(app, app.filenames.index("clip.mp4"))
+    image_label = app.compare_panes["library"][0]
+    wait_until(app, lambda: "No longer in the library" in image_label.cget("text"))
+    assert not mapped(app.compare_videos["library"]) and "library" not in app.compare_players
+    assert app.compare_players["workspace"].calls[-1] == ("play", "clip.mp4")  # still plays

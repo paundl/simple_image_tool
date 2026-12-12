@@ -117,6 +117,74 @@ def set_tag(tags: Tags, names: Iterable[str], tag: str, replaces: Iterable[str] 
     return added
 
 
+# ---------- rotation (view only) ----------
+# Some cameras do not record that a photo was taken upright. The user rotates those in the
+# app; the rotation is remembered in a file next to the photos, the images stay untouched.
+
+ROTATION_FILENAME = ".image_rotation.json"
+Rotations = Dict[str, int]
+
+
+def load_rotations(path: str) -> Tuple[Rotations, str]:
+    """Read a rotation file (file name -> degrees clockwise). Returns (rotations, error);
+    a missing file is not an error."""
+    try:
+        with open(path, 'r') as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError) as e:
+        return {}, f"Could not read {os.path.basename(path)}: {e}"
+    if not isinstance(data, dict):
+        return {}, f"Ignoring {os.path.basename(path)}: unexpected content"
+    return {k: v % 360 for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            and v % 90 == 0 and v % 360}, ""
+
+
+def save_rotations(path: str, rotations: Rotations):
+    """Write the rotation file (raises OSError); without rotations the file is removed."""
+    if not rotations:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    with open(path, 'w') as f:
+        json.dump(dict(sorted(rotations.items())), f, indent=2)
+
+
+def rotate(rotations: Rotations, filename: str, degrees: int) -> int:
+    """Turn a file by `degrees` (a multiple of 90, negative = counter-clockwise).
+    Returns its new rotation; upright files are left out of `rotations`."""
+    angle = (rotations.get(filename, 0) + degrees) % 360
+    if angle:
+        rotations[filename] = angle
+    else:
+        rotations.pop(filename, None)
+    return angle
+
+
+def carry_rotations(rotations: Rotations, names: Iterable[str], target_dir: str) -> str:
+    """Hand the rotations of files moved into `target_dir` over to that folder's rotation
+    file and drop them from `rotations`. Returns an error message, "" on success."""
+    moving = {n: rotations[n] for n in names if n in rotations}
+    if not moving:
+        return ""
+    path = os.path.join(target_dir, ROTATION_FILENAME)
+    target, error = load_rotations(path)
+    if error:
+        return error
+    target.update(moving)
+    try:
+        save_rotations(path, target)
+    except OSError as e:
+        return f"Could not save {path}: {e}"
+    for name in moving:
+        del rotations[name]
+    return ""
+
+
 # ---------- library index (duplicate check) ----------
 
 DUP = "dup"          # the whole unit (e.g. JPG + RAW) is in the library

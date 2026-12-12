@@ -441,8 +441,10 @@ class ImageBrowserApp:
     WATCH_INTERVAL_MS = 30000                  # re-check the library while compare mode is on
     LIBRARY_CACHE_SIZE = 8                     # library images kept in memory (compare mode)
     DUP_MARKERS = {fileops.DUP: "=", fileops.PARTIAL: "≈"}
-    DUP_COLORS = {fileops.DUP: "#dcefdc", fileops.PARTIAL: "#fbf1d0"}
+    DUP_COLORS = {fileops.DUP: "#ffd9a8", fileops.PARTIAL: "#fff0dc"}  # light orange, paler: partly
     FILTERS = (("all", "All"), ("new", "New"), ("dup", "Duplicates"))
+    # degrees clockwise -> PIL transpose (PIL's ROTATE_* turn counter-clockwise)
+    TURNS = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
     TAG_OUTTAKE = fileops.TAG_OUTTAKE
     TAG_DELETE = fileops.TAG_DELETE
     TAG_COLORS = {fileops.TAG_OUTTAKE: "blue", fileops.TAG_DELETE: "red3"}
@@ -463,8 +465,12 @@ class ImageBrowserApp:
         self.all_files: List[str] = []  # every media file of the folder
         self.filenames: List[str] = []  # the files shown (filter applied), same order as the list
         self.tags_file = ""
+        self.rotations: Dict[str, int] = {}  # file name -> degrees clockwise (view only)
+        self.rotation_file = ""
         self.last_idx = -1
         self.player = None          # created lazily on the first video
+        self.compare_players = {}   # "workspace"/"library" -> player in the compare panes
+        self.active_players = []    # the players the controls drive (first one leads)
         self.video_active = False   # True while the video panel is shown
         self.seek_dragging = False
         self.workspaces = WorkspaceStore()
@@ -494,6 +500,8 @@ class ImageBrowserApp:
         # Bind specifically to the listbox so it catches the event first
         self.file_list.bind('1', lambda e: self.toggle_tag(self.TAG_OUTTAKE))
         self.file_list.bind('2', lambda e: self.toggle_tag(self.TAG_DELETE))
+        self.file_list.bind('r', lambda e: self.rotate_image(90))
+        self.file_list.bind('R', lambda e: self.rotate_image(-90))
         self.file_list.bind('<space>', self.toggle_pause)
         self.file_list.bind('<Left>', lambda e: self.seek_relative(-self.SEEK_STEP_SECONDS))
         self.file_list.bind('<Right>', lambda e: self.seek_relative(self.SEEK_STEP_SECONDS))
@@ -526,6 +534,10 @@ class ImageBrowserApp:
         for status, color in self.DUP_COLORS.items():
             self.file_list.tag_configure(status, background=color)
         # filter by duplicate status, below the list (only usable while the check is on)
+        # above the list (so only while a workspace is open): the folder in the file browser
+        self.open_folder_button = tk.Button(self.left_frame, text="📂 Open folder", takefocus=0,
+                                            command=self.show_in_file_browser)
+        self.open_folder_button.pack(side=tk.TOP, fill=tk.X)
         filter_bar = tk.Frame(self.left_frame)
         filter_bar.pack(side=tk.BOTTOM, fill=tk.X)
         tk.Label(filter_bar, text="Show:").pack(side=tk.LEFT, padx=(2, 4))
@@ -546,6 +558,7 @@ class ImageBrowserApp:
         # Legend
         legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
                        " * tag with [1] 😞 outtake, [2] 🗑 delete\n * Actions -> Move files moves them\n   to OUTTAKES / DELETE\n"
+                       " * [r] / [R] rotate right / left\n"
                        "videos\n * [space] play / pause\n * [←] / [→] seek 5 s\n"
                        "library\n * = already in library, ≈ partly\n * [d] next duplicate, [c] compare")
         bottom_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
@@ -604,6 +617,7 @@ class ImageBrowserApp:
         self.compare_frame = tk.Frame(self.content_frame, bg="gray")
         self.compare_frame.rowconfigure(0, weight=1)
         self.compare_panes = {}
+        self.compare_videos = {}
         for column, (side, title) in enumerate((("workspace", "This workspace"), ("library", "Library"))):
             self.compare_frame.columnconfigure(column, weight=1, uniform="compare")
             pane = tk.Frame(self.compare_frame, bg="gray25")
@@ -616,14 +630,16 @@ class ImageBrowserApp:
             image = tk.Label(pane, bg="gray25", fg="white", wraplength=300)
             image.pack(fill=tk.BOTH, expand=True)
             self.compare_panes[side] = (image, caption)
+            # shown instead of the image label when a video pair is compared
+            self.compare_videos[side] = tk.Frame(pane, bg="black")
 
         # Video panel (shown instead of preview_label while a video is selected)
         self.video_panel = tk.Frame(self.content_frame, bg="black")
         self.video_frame = tk.Frame(self.video_panel, bg="black")
         self.video_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-        controls = tk.Frame(self.video_panel)
-        controls.pack(side=tk.BOTTOM, fill=tk.X)
+        # playback controls: shared by the single video and a compared video pair
+        controls = self.video_controls = tk.Frame(self.right_frame)
         self.play_button = tk.Button(controls, text="Pause", width=6, takefocus=0,
                                      command=self._on_play_button)
         self.play_button.pack(side=tk.LEFT, padx=4, pady=2)
@@ -639,17 +655,27 @@ class ImageBrowserApp:
         self.paned_window.add(self.right_frame, stretch="always")
 
     def _create_menu(self):
-        menubar = tk.Menu(self.root)
-        self.root.config(menu=menubar)
-        file_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="File", menu=file_menu)
+        """Menu bar built from menu buttons: unlike Tk's native menu bar it can put
+        Settings at the right end of the window."""
+        bar = self.menu_bar = tk.Frame(self.root, bd=1, relief=tk.RAISED)
+        bar.pack(side=tk.TOP, fill=tk.X)
+        self.menus: Dict[str, tk.Menu] = {}
+
+        def cascade(label: str, side=tk.LEFT) -> tk.Menu:
+            button = tk.Menubutton(bar, text=label, relief=tk.FLAT, padx=8, pady=2)
+            menu = tk.Menu(button, tearoff=0)
+            button.config(menu=menu)
+            button.pack(side=side)
+            self.menus[label] = menu
+            return menu
+
+        file_menu = cascade("File")
         file_menu.add_command(label="Workspaces…", command=self.show_workspace_screen)
         file_menu.add_command(label="Open Folder…", command=self.open_folder)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.quit)
 
-        action_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="Actions", menu=action_menu)
+        action_menu = cascade("Actions")
         action_menu.add_command(label="Move files (outtakes and delete)", command=self.move_files)
         action_menu.add_command(label="Move to OUTTAKES", command=self.move_outtakes)
         action_menu.add_command(label="Move all raw images to dir RAW", command=self.move_all_nef_to_raw_dir)
@@ -659,12 +685,8 @@ class ImageBrowserApp:
         action_menu.add_separator()
         action_menu.add_command(label="Remove all tags", command=self.remove_all_tags)
 
-        settings_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="Settings", menu=settings_menu)
+        settings_menu = cascade("Settings", side=tk.RIGHT)
         settings_menu.add_command(label="Library…", command=self.open_library_settings)
-
-        # top level item: shows the current folder in the system file browser
-        menubar.add_command(label="Open folder", command=self.show_in_file_browser)
 
     # ---------- workspace screen ----------
 
@@ -765,6 +787,10 @@ class ImageBrowserApp:
         self.current_folder = folder_path
         self.root.title(f"Image Browser - {self.current_folder}")
         self.tags_file = os.path.join(folder_path, self.TAGS_FILENAME)
+        self.rotation_file = os.path.join(folder_path, fileops.ROTATION_FILENAME)
+        self.rotations, error = fileops.load_rotations(self.rotation_file)
+        if error:
+            self.log(error, "error")
         # duplicate results belong to the previous folder
         self._check_gen += 1
         self.matches, self.statuses, self.dup_checking = {}, {}, False
@@ -952,8 +978,11 @@ class ImageBrowserApp:
         filepath = os.path.join(self.current_folder, filename)
         entry = self.matches.get(filename)
         if filename.lower().endswith(self.VIDEO_EXTENSIONS):
-            self.show_video(filepath)
-            self._update_info(filename)
+            if self.compare_on and entry is not None:
+                self.show_compare_video(filename, entry)
+            else:
+                self.show_video(filepath)
+                self._update_info(filename)
         elif self.compare_on and entry is not None:
             self.show_compare(filename, entry)
         else:
@@ -972,9 +1001,32 @@ class ImageBrowserApp:
         """(scaled image, original size) of a workspace image."""
         img = Image.open(filepath)
         img = ImageOps.exif_transpose(img)  # Auto-rotate based on EXIF data
+        img = self._turn(img, self.rotations.get(os.path.basename(filepath), 0))  # turned by the user
         size = img.size
         img.thumbnail((width, height))
         return img, size
+
+    @classmethod
+    def _turn(cls, img: Image.Image, degrees: int) -> Image.Image:
+        return img.transpose(cls.TURNS[degrees]) if degrees in cls.TURNS else img
+
+    def rotate_image(self, degrees: int):
+        """Turn the selected image by 90 degrees ([r] right, [R] left). View only: the
+        rotation is remembered next to the photos, the file itself is not changed."""
+        idx = self.file_list.selected_index()
+        if idx < 0:
+            return "break"
+        filename = self.filenames[idx]
+        if fileops.is_raw(filename) or filename.lower().endswith(self.VIDEO_EXTENSIONS):
+            self.log("Rotating works for images only.", "warning")
+            return "break"
+        fileops.rotate(self.rotations, filename, degrees)
+        try:
+            fileops.save_rotations(self.rotation_file, self.rotations)
+        except OSError as e:
+            self.log(f"Could not save the rotation: {e}", "error")
+        self._show_file(filename)
+        return "break"
 
     def show_preview(self, filepath: str):
         self._hide_video()
@@ -1021,7 +1073,9 @@ class ImageBrowserApp:
             resolution = ""
         else:
             resolution = getattr(self, "shown_resolution", "")
-        lines = [self._file_line(filename, resolution), self._duplicate_text(filename)]
+        angle = self.rotations.get(filename, 0)
+        turned = f"rotated {angle}° (view only, [r] / [R])" if angle else ""
+        lines = [self._file_line(filename, resolution), turned, self._duplicate_text(filename)]
         self.info_label.config(text="\n".join(l for l in lines if l))
 
     # ---------- compare mode ----------
@@ -1030,6 +1084,16 @@ class ImageBrowserApp:
         if self.compare_frame.winfo_manager():
             self.compare_frame.pack_forget()
             self.preview_label.pack(fill=tk.BOTH, expand=True)
+        for side, frame in self.compare_videos.items():
+            if frame.winfo_manager():
+                player = self.compare_players.get(side)
+                if player is not None:
+                    player.command('stop')
+                frame.pack_forget()
+                self.compare_panes[side][0].pack(fill=tk.BOTH, expand=True)
+        if any(p in self.compare_players.values() for p in self.active_players):
+            self.active_players = []
+        self._end_playback()
         self._compare_entry = None
 
     def _pane_size(self):
@@ -1041,6 +1105,7 @@ class ImageBrowserApp:
     def show_compare(self, filename: str, entry: library.LibraryFile):
         """Workspace file and its library copy side by side; the library image loads lazily."""
         self._hide_video()
+        self._hide_compare()  # stops a compared video pair
         self.preview_label.pack_forget()
         self.compare_frame.pack(fill=tk.BOTH, expand=True)
         self._compare_entry = entry
@@ -1080,7 +1145,8 @@ class ImageBrowserApp:
             return
         img, unchanged = result
         width, height = self._pane_size()
-        shown = img.copy()
+        # identical content: the library copy needs the same turn as the workspace file
+        shown = self._turn(img, self.rotations.get(self._selected_file() or "", 0)).copy()
         shown.thumbnail((width, height))
         self.tk_lib_img = ImageTk.PhotoImage(shown)
         lib_image.config(image=self.tk_lib_img, text="")
@@ -1413,51 +1479,151 @@ class ImageBrowserApp:
 
     # ---------- video playback ----------
 
-    def _ensure_player(self) -> bool:
-        if self.player is not None:
-            return True
+    def _make_player(self, frame: tk.Frame):
+        """An mpv player drawing into `frame`, or None if libmpv is missing."""
         if mpv is None:
-            return False
+            return None
         self.root.update_idletasks()  # the frame needs a real X window id first
-        self.player = mpv.MPV(
-            wid=str(self.video_frame.winfo_id()),
+        return mpv.MPV(
+            wid=str(frame.winfo_id()),
             keep_open='yes',              # stay on the last frame instead of going black
             input_default_bindings=False,  # keyboard stays with the Tk app
             input_vo_keyboard=False,
             osc=False,
             hwdec='auto-safe',
         )
-        return True
+
+    def _ensure_player(self) -> bool:
+        if self.player is None:
+            self.player = self._make_player(self.video_frame)
+        return self.player is not None
+
+    def _compare_player(self, side: str):
+        if side not in self.compare_players:
+            player = self._make_player(self.compare_videos[side])
+            if player is None:
+                return None
+            self.compare_players[side] = player
+        return self.compare_players[side]
+
+    def _show_controls(self):
+        if not self.video_controls.winfo_manager():
+            # packed before the content so the expanding preview cannot squeeze it out
+            self.video_controls.pack(side=tk.BOTTOM, fill=tk.X, before=self.content_frame)
+        self.seek_scale.set(0)
+        self.time_label.config(text="--:-- / --:--")
+
+    def _no_mpv_message(self) -> str:
+        return (f"Cannot play videos: {MPV_IMPORT_ERROR}\n\n"
+                "Install libmpv (e.g. 'sudo apt install libmpv2') and 'pip install mpv'.")
 
     def show_video(self, filepath: str):
+        self._hide_compare()  # an open split view would stay next to the video otherwise
         if not self._ensure_player():
-            self.show_placeholder(
-                f"Cannot play videos: {MPV_IMPORT_ERROR}\n\n"
-                "Install libmpv (e.g. 'sudo apt install libmpv2') and 'pip install mpv'.")
+            self.show_placeholder(self._no_mpv_message())
             return
         self.preview_label.pack_forget()
         self.video_panel.pack(fill=tk.BOTH, expand=True)
         self.video_active = True
-        self.seek_scale.set(0)
+        self.active_players = [self.player]
+        self._show_controls()
         self.player.play(filepath)
         self.player.pause = False
         self.file_list.focus_set()
 
+    def show_compare_video(self, filename: str, entry: library.LibraryFile):
+        """A video and its library copy side by side, both playing; the controls drive both.
+        The library copy is muted and streamed from the share, never read whole."""
+        self._hide_video()
+        self._hide_compare()
+        self.preview_label.pack_forget()
+        self.compare_frame.pack(fill=tk.BOTH, expand=True)
+        self._compare_entry = entry
+        for side in ("workspace", "library"):
+            image_label, _ = self.compare_panes[side]
+            image_label.pack_forget()
+            self.compare_videos[side].pack(fill=tk.BOTH, expand=True)
+        workspace = self._compare_player("workspace")
+        if workspace is None:
+            self._compare_video_message("workspace", self._no_mpv_message())
+            self._compare_video_message("library", "")
+            return
+        _, caption = self.compare_panes["workspace"]
+        caption.config(text=self._file_line(filename))
+        _, lib_caption = self.compare_panes["library"]
+        lib_caption.config(text=f"{entry.path}\n{format_size(entry.size)}")
+        self.video_active = True
+        self.active_players = [workspace]
+        self._show_controls()
+        workspace.play(os.path.join(self.current_folder, filename))
+        workspace.pause = False
+        self.info_label.config(text="Identical (hash, from the index) – opening the library file…")
+
+        root = self.lib_settings.path
+        self.background.run(lambda: library.library_file_path(root, entry),
+                            lambda result: self._library_video_ready(entry, result),
+                            lambda error: self._library_video_ready(entry, error))
+        self.file_list.focus_set()
+
+    def _compare_video_message(self, side: str, text: str):
+        """Show a text in a compare pane instead of its video."""
+        image_label, _ = self.compare_panes[side]
+        self.compare_videos[side].pack_forget()
+        image_label.config(image="", text=text)
+        image_label.pack(fill=tk.BOTH, expand=True)
+
+    def _library_video_ready(self, entry: library.LibraryFile, result):
+        current = self._compare_entry
+        if not (self.compare_on and current is not None and current.path == entry.path
+                and self.active_players):
+            return  # the selection moved on meanwhile
+        if isinstance(result, library.LibraryUnreachable):
+            self._library_lost()
+            return
+        if isinstance(result, Exception):
+            self._compare_video_message("library", f"{result}\n\nRun Settings → Library… → Rescan.")
+            self.info_label.config(text="The library file could not be shown.")
+            return
+        path, same_size = result
+        player = self._compare_player("library")
+        lead = self.active_players[0]
+        position = lead.time_pos or 0
+        # start where the workspace video is now, muted: both run in step
+        player.loadfile(path, start=f"{position:.2f}", mute="yes", pause="yes" if lead.pause else "no")
+        self.active_players = [lead, player]
+        if same_size:
+            self.info_label.config(text="Identical (hash, from the index) – library copy muted")
+        else:
+            self.info_label.config(text="The library file changed since the last scan (size differs) – "
+                                        "run Settings → Library… → Rescan.")
+
     def stop_video(self):
-        """Stop playback and release the file (needed before moving it)."""
-        if self.player is not None:
-            self.player.command('stop')
+        """Stop playback and release the files (needed before moving them)."""
+        for player in [self.player, *self.compare_players.values()]:
+            if player is not None:
+                player.command('stop')
+        self.active_players = []
 
     def _hide_video(self):
-        if self.video_active:
-            self.stop_video()
+        if self.video_panel.winfo_manager():
+            if self.player is not None:
+                self.player.command('stop')
             self.video_panel.pack_forget()
             self.preview_label.pack(fill=tk.BOTH, expand=True)
+        if self.active_players and self.active_players[0] is self.player:
+            self.active_players = []
+        self._end_playback()
+
+    def _end_playback(self):
+        if not self.active_players:
             self.video_active = False
+            self.video_controls.pack_forget()
 
     def toggle_pause(self, event=None):
-        if self.video_active and self.player is not None:
-            self.player.pause = not self.player.pause
+        if self.video_active and self.active_players:
+            paused = not self.active_players[0].pause
+            for player in self.active_players:
+                player.pause = paused
         return "break"
 
     def _on_play_button(self):
@@ -1465,12 +1631,13 @@ class ImageBrowserApp:
         self.file_list.focus_set()
 
     def seek_relative(self, seconds: float):
-        if not (self.video_active and self.player is not None):
+        if not (self.video_active and self.active_players):
             return None  # keep the listbox's default behaviour for images
-        try:
-            self.player.seek(seconds, reference='relative')
-        except Exception:
-            pass  # e.g. nothing loaded yet
+        for player in self.active_players:
+            try:
+                player.seek(seconds, reference='relative')
+            except Exception:
+                pass  # e.g. nothing loaded yet
         return "break"
 
     def _on_seek_press(self, event):
@@ -1478,24 +1645,26 @@ class ImageBrowserApp:
 
     def _on_seek_release(self, event):
         self.seek_dragging = False
-        if self.video_active and self.player is not None:
-            try:
-                self.player.seek(self.seek_scale.get(), reference='absolute')
-            except Exception:
-                pass
+        if self.video_active:
+            for player in self.active_players:
+                try:
+                    player.seek(self.seek_scale.get(), reference='absolute')
+                except Exception:
+                    pass
         self.file_list.focus_set()
 
     def _poll_video(self):
         """Refresh the seek bar and time label from the Tk thread (mpv callbacks run on another thread)."""
-        if self.video_active and self.player is not None:
-            pos = self.player.time_pos
-            dur = self.player.duration
+        if self.video_active and self.active_players:
+            lead = self.active_players[0]
+            pos = lead.time_pos
+            dur = lead.duration
             if dur:
                 self.seek_scale.config(to=dur)
             if pos is not None and not self.seek_dragging:
                 self.seek_scale.set(pos)
             self.time_label.config(text=f"{format_time(pos)} / {format_time(dur)}")
-            self.play_button.config(text="Play" if self.player.pause else "Pause")
+            self.play_button.config(text="Play" if lead.pause else "Pause")
         self.root.after(200, self._poll_video)
 
     def log(self, message: str, level: str = "info"):
@@ -1509,9 +1678,12 @@ class ImageBrowserApp:
     def quit(self):
         if self.scan_cancel is not None:
             self.scan_cancel.set()  # progress up to the last batch is already saved
-        if self.player is not None:
-            self.player.terminate()
-            self.player = None
+        for player in [self.player, *self.compare_players.values()]:
+            if player is not None:
+                player.terminate()
+        self.player = None
+        self.compare_players = {}
+        self.active_players = []
         self.root.quit()
 
     def show_in_file_browser(self):
@@ -1570,11 +1742,19 @@ class ImageBrowserApp:
                     continue
                 self.log(f"{step}: {len(report.moved)} file(s) moved and verified (SHA-1).")
                 self._log_move_problems(step, report, target_dir)
+                error = fileops.carry_rotations(self.rotations, report.moved,
+                                                os.path.join(self.current_folder, target_dir))
+                if error:
+                    self.log(f"{step}: rotations not carried over: {error}", "warning")
                 if report.failed:
                     self.log(f"{len(report.failed)} file(s) stay tagged as {tag}, "
                              f"fix the problem and run again.", "warning")
         finally:
             self.save_tags()  # tags of moved files are gone, failed ones keep theirs
+            try:
+                fileops.save_rotations(self.rotation_file, self.rotations)
+            except OSError as e:
+                self.log(f"Could not save the rotations: {e}", "error")
             self._refresh_after_move()
 
     def move_all_nef_to_raw_dir(self):

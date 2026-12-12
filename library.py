@@ -513,7 +513,23 @@ def classify_workspace(folder: str, filenames: List[str], store: IndexStore
                                   lambda name: fileops.file_hash(os.path.join(folder, name)))
 
 
-# ---------- library images (compare mode only) ----------
+# ---------- library files (compare mode only) ----------
+
+def library_file_path(root: str, entry: LibraryFile) -> Tuple[str, bool]:
+    """Full path of a library file and whether its size still matches the index.
+    A cheap check for videos, which are played (streamed) instead of read whole.
+    Raises LibraryFileError."""
+    if not os.path.isdir(root):
+        raise LibraryUnreachable(f"Library not reachable: {root}")
+    path = os.path.join(root, *entry.path.split("/"))
+    try:
+        size = os.path.getsize(path)
+    except FileNotFoundError as e:
+        raise LibraryFileError(f"No longer in the library: {entry.path}") from e
+    except OSError as e:
+        raise LibraryFileError(f"Cannot read {entry.path}: {e}") from e
+    return path, size == entry.size
+
 
 def load_library_image(root: str, entry: LibraryFile, max_px: int = 1600
                        ) -> Tuple[Image.Image, bool]:

@@ -415,13 +415,14 @@ class ImageToolApp:
             tiles.append(ft.ListTile(
                 leading=ft.Icon(ft.Icons.FOLDER if exists else ft.Icons.FOLDER_OFF_OUTLINED,
                                 color=ft.Colors.PRIMARY if exists else ft.Colors.ERROR),
-                title=ft.Text(os.path.basename(folder) or folder, weight=ft.FontWeight.W_500),
+                title=ft.Text(os.path.basename(folder) or folder, weight=ft.FontWeight.W_500,
+                              color=None if exists else ft.Colors.ON_SURFACE_VARIANT),
                 subtitle=ft.Text(folder if exists else f"{folder} – not found", no_wrap=True,
                                  overflow=ft.TextOverflow.ELLIPSIS),
                 trailing=ft.IconButton(ft.Icons.CLOSE, tooltip="Remove from list (the folder is not touched)",
                                        on_click=self.act(self.remove_workspace, folder)),
                 on_click=self.act(self.open_workspace, folder), shape=ft.RoundedRectangleBorder(radius=8),
-                dense=True, disabled=not exists))
+                dense=True))  # not disabled when missing: the ✕ must still work
         if not tiles:
             tiles = [ft.Container(ft.Text("No workspaces yet – click “Add folder…” to choose one.",
                                           color=ft.Colors.ON_SURFACE_VARIANT), padding=16)]
@@ -430,6 +431,7 @@ class ImageToolApp:
     def open_workspace(self, folder: str):
         if not os.path.isdir(folder):
             self.session.log(f"The folder no longer exists: {folder}", "warning")
+            self.render_workspaces()  # it may also have come back (e.g. a share mounted again)
             return
         self.stop_videos()
         self.previews.clear()

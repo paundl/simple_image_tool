@@ -86,6 +86,16 @@ user `imagetool` and the password, and click "Test connection". The tool creates
 * switching between local file and server does not copy the index: run "Change path…" (or Rescan) to fill the new one
 * keep the local SQLite file on the local disk, not on a network share (file locking over SMB/NFS is unreliable)
 
+## new interface (Flet, experimental)
+* `app.py` is a second front end built with [Flet](https://flet.dev) (Flutter): same features, files, tags,
+  library index and settings as `main.py`, with a fresh Material design (toolbar, file chips, dark preview,
+  console drawer, light/dark theme)
+* run it with `python app.py` (after `pip install -r requirements.txt`); the first start downloads the
+  Flet desktop client (~100 MB, kept in `~/.flet`)
+* the logic shared by both interfaces is in `core.py` (tested in `tests/test_core.py`)
+* single-file executable: `FLET_DESKTOP_FLAVOR=full flet pack app.py -n simple_image_tool -i assets/icon.png --add-data "$PWD/assets:assets" --hidden-import psycopg_binary`
+  (Linux build is ~60 MB and tied to the distro it was built on; the release workflow still builds the Tk app)
+
 ## tests
 * `pip install pytest` and run `pytest` in the project folder
 * file operations (tagging, moving, hash check, RAW skipping) live in `fileops.py` and are tested in `tests/`

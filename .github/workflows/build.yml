@@ -110,9 +110,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mv simple_image_tool-linux/simple_image_tool simple_image_tool-linux-x86_64
-          mv simple_image_tool-windows/simple_image_tool.exe simple_image_tool-windows-x86_64.exe
-          files="simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe"
+          # the tag in the file names; a "/" in the tag (e.g. release/1.0) would make a path
+          version="${GITHUB_REF_NAME//\//-}"
+          linux="simple_image_tool-${version}-linux-x86_64"
+          windows="simple_image_tool-${version}-windows-x86_64.exe"
+          mv simple_image_tool-linux/simple_image_tool "$linux"
+          mv simple_image_tool-windows/simple_image_tool.exe "$windows"
+          files="$linux $windows"
           # The release may already exist (e.g. created in the GitHub UI, which also creates the tag)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --clobber

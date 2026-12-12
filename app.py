@@ -20,10 +20,12 @@ try:
 except ImportError:  # images still work without it
     fv = None
 
-try:  # "Play in window": libmpv with GPU output (smooth where the inline player renders in software)
+try:  # libmpv with GPU output: videos in X child windows (x11video) or in a separate window
     import mpv
 except (ImportError, OSError):
     mpv = None
+
+import x11video  # noqa: E402
 
 import core  # noqa: E402
 import fileops  # noqa: E402
@@ -39,6 +41,8 @@ ORANGE = "#ff9f1c"              # files already in the library
 ROW_HEIGHT = 28
 PREVIEW_CACHE = 12
 MIN_W, MIN_H = 860, 560
+HANDLE_W = 6                    # the drag handle between list and preview
+PANE_TITLE_H, PANE_CAPTION_H = 18, 30   # fixed, so the compare video rectangles can be computed
 
 
 def name_color(tag: str) -> Optional[str]:
@@ -69,6 +73,12 @@ class ImageToolApp:
         self.videos: List[ft.Control] = []
         self._compare_video_for: Optional[str] = None   # the file whose compare panes hold videos
         self.player = None                               # the "Play in window" mpv player
+        self.native: Optional[NativeVideo] = None        # mpv inside the window (Linux/X11)
+        self.native_mode: Optional[str] = None           # None, "single" or "compare"
+        self.native_active: List = []                    # the playing mpv players, the lead first
+        self.menu_open = False
+        self._geo = {"header": 0.0, "toolbar": 0.0, "area": (0.0, 0.0)}
+        self._seeking = False
         self.library_dialog: Optional["LibraryDialog"] = None
 
     # ---------- plumbing ----------
@@ -76,6 +86,8 @@ class ImageToolApp:
     def notify(self, *what: str):
         """core asks for a re-render; "release" (files are about to move) closes the player at once."""
         self.dirty.update(what)
+        if "release" in what and getattr(self, "native", None) is not None:
+            self.native.stop()
         if "release" in what and getattr(self, "player", None) is not None:
             player, self.player = self.player, None
             try:
@@ -141,6 +153,8 @@ class ImageToolApp:
         self.page.update()
         if self.dirty:  # rendering asked for more (e.g. a filter changed the selection)
             self.refresh()
+        else:
+            self.sync_native()
 
     def dialog_open(self) -> bool:
         dialogs = getattr(self.page, "_dialogs", None)
@@ -184,6 +198,7 @@ class ImageToolApp:
         self.refresh()
         page.run_task(self.focus_keys)
         page.run_task(self.watch_library)
+        page.run_task(self.init_native_video)
         s.check_library()  # in the background: never delays the start
         self.refresh()
 
@@ -213,13 +228,13 @@ class ImageToolApp:
                        for value, label in (("system", "Theme: follow the system"), ("light", "Theme: light"),
                                             ("dark", "Theme: dark"))]
         help_menu = ft.PopupMenuButton(
-            icon=ft.Icons.HELP_OUTLINE, tooltip="Help",
+            icon=ft.Icons.HELP_OUTLINE, tooltip="Help", **self.menu_events(),
             items=[ft.PopupMenuItem(content="Keyboard shortcuts  (? / F1)", icon=ft.Icons.KEYBOARD_OUTLINED,
                                     on_click=self.act(self.show_shortcuts, refocus=False)),
                    ft.PopupMenuItem(content="Console  (F12)", icon=ft.Icons.TERMINAL,
                                     on_click=self.act(self.toggle_console))])
         settings_menu = ft.PopupMenuButton(
-            icon=ft.Icons.SETTINGS_OUTLINED, tooltip="Settings",
+            icon=ft.Icons.SETTINGS_OUTLINED, tooltip="Settings", **self.menu_events(),
             items=[ft.PopupMenuItem(content="Library…", icon=ft.Icons.LIBRARY_BOOKS_OUTLINED,
                                     on_click=self.act(self.open_library_settings, refocus=False)),
                    ft.PopupMenuItem(), *theme_items])
@@ -244,7 +259,7 @@ class ImageToolApp:
             segments=[ft.Segment(value=v, label=label) for v, label in core.FILTERS],
             selected=["all"], show_selected_icon=False, on_change=self.on_filter,
             tooltip="Filter by library (needs the duplicate check)")
-        more = ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, tooltip="More actions", items=[
+        more = ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, tooltip="More actions", **self.menu_events(), items=[
             ft.PopupMenuItem(content="Move outtakes only", icon=ft.Icons.DRIVE_FILE_MOVE_OUTLINE,
                              on_click=self.act(s.move_outtakes)),
             ft.PopupMenuItem(content="Move RAW files to folder RAW", icon=ft.Icons.CAMERA_OUTLINED,
@@ -259,7 +274,7 @@ class ImageToolApp:
             ft.PopupMenuItem(content="Workspaces…", icon=ft.Icons.GRID_VIEW,
                              on_click=self.act(self.back_to_workspaces)),
         ])
-        header = ft.Container(ft.Row([
+        header = ft.Container(on_size_change=self.on_geometry("header"), content=ft.Row([
             ft.IconButton(ft.Icons.ARROW_BACK, tooltip="Workspaces", on_click=self.act(self.back_to_workspaces)),
             ft.Column([self.folder_title, self.folder_path], spacing=0, expand=True),
             self.search_field, self.filter_buttons, more, self.header_menus(),
@@ -275,7 +290,7 @@ class ImageToolApp:
             tooltip="Smooth playback in a separate player window (Q or Esc closes it)")
         self.console_button = ft.TextButton("Console", icon=ft.Icons.TERMINAL, tooltip="Show console (F12)",
                                             on_click=self.act(self.toggle_console))
-        toolbar = ft.Container(ft.Row([
+        toolbar = ft.Container(on_size_change=self.on_geometry("toolbar"), content=ft.Row([
             ft.FilledTonalButton(content=ft.Row([ft.Text("Outtake"), key_hint("1")], spacing=6,
                                                 tight=True),
                                  icon=ft.Icons.THUMB_DOWN_OUTLINED, tooltip="Tag as outtake – moved to OUTTAKES",
@@ -306,13 +321,22 @@ class ImageToolApp:
         self.list_pane = ft.Container(self.file_list, width=s.window.list_width)
         handle = ft.GestureDetector(
             content=ft.Container(ft.Container(width=2, bgcolor=ft.Colors.OUTLINE_VARIANT,
-                                              border_radius=1), width=6, alignment=ft.Alignment.CENTER),
+                                              border_radius=1), width=HANDLE_W, alignment=ft.Alignment.CENTER),
             mouse_cursor=ft.MouseCursor.RESIZE_LEFT_RIGHT, drag_interval=20,
             on_horizontal_drag_update=self.on_drag_handle, on_horizontal_drag_end=self.on_drag_end)
-        self.preview_area = ft.Container(expand=True)
+        self.preview_area = ft.Container(expand=True, on_size_change=self.on_geometry("area"))
         self.caption = ft.Text("", color=PREVIEW_FG, size=12, selectable=True)
+        # play/pause, position and time for the videos drawn by mpv (the Flet player has its own)
+        self.play_button = ft.IconButton(ft.Icons.PAUSE, icon_color=PREVIEW_FG, icon_size=20,
+                                         tooltip="Play / pause (Space)", on_click=self.act(self.toggle_pause))
+        self.seek_slider = ft.Slider(min=0, max=1, value=0, expand=True, on_change_start=self.on_seek_start,
+                                     on_change_end=self.on_seek_end)
+        self.time_text = ft.Text("--:-- / --:--", color=PREVIEW_FG, size=12)
+        self.video_bar = ft.Container(ft.Row([self.play_button, self.seek_slider, self.time_text], spacing=4,
+                                             height=32), padding=ft.Padding(left=4, top=0, right=10, bottom=0),
+                                      visible=False)
         preview = ft.Container(
-            ft.Column([self.preview_area,
+            ft.Column([self.preview_area, self.video_bar,
                        ft.Container(self.caption, padding=ft.Padding.symmetric(horizontal=8, vertical=3))],
                       spacing=0, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             bgcolor=PREVIEW_BG, border_radius=6, expand=True, margin=ft.Margin(0, 0, 4, 4),
@@ -490,6 +514,7 @@ class ImageToolApp:
         width = (self.list_pane.width or 360) + (e.primary_delta or 0)
         self.list_pane.width = max(220, min(width, (self.page.width or 1400) - 400))
         self.list_pane.update()
+        self.sync_native()
 
     def on_drag_end(self, e):
         self.session.window.list_width = int(self.list_pane.width)
@@ -528,11 +553,11 @@ class ImageToolApp:
             self.show_empty(hint)
             return
         self.page.run_task(self.scroll_to_selection)
-        self.window_button.visible = core.is_video(name) and mpv is not None
+        self.window_button.visible = core.is_video(name) and mpv is not None and self.native is None
         if s.compare is not None:
             self.show_compare(full)
         elif core.is_video(name):
-            if full or not self.video:
+            if full or not (self.video or self.native_mode == "single"):
                 self.show_video(os.path.join(s.folder, name))
             self.render_caption(name)
         else:
@@ -623,32 +648,170 @@ class ImageToolApp:
             return
 
     # ---------- videos ----------
+    #
+    # Linux/X11: mpv draws straight into X child windows over the preview (NativeVideo), as smooth as
+    # the Tk app. Elsewhere Flet's own player (flet-video) is used.
+
+    async def init_native_video(self):
+        if mpv is None or not x11video.available():
+            return
+        title = self.page.title
+        marker = f"imagetool-{os.getpid()}-{id(self)}"
+        self.page.title = marker
+        self.page.update()
+        try:
+            display = x11video.Display()
+            xid = None
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                xid = display.find_window(marker)
+                if xid:
+                    break
+            if xid:
+                self.native = NativeVideo(display, xid)
+            else:
+                display.close()
+        except Exception as e:
+            self.session.log(f"Videos use the built-in player (no X11 window): {e}", "info", popup=False)
+        finally:
+            if self.page.title == marker:
+                self.page.title = title
+            self.page.update()
+        if self.native is not None:
+            self.page.on_media_change = lambda e: self.sync_native()
+            self.page.run_task(self.native_ticker)
+            if self.session.selected and core.is_video(self.session.selected):
+                self.dirty.add("selection")  # a video shown meanwhile moves to mpv
+                self.refresh()
+
+    def on_geometry(self, part: str):
+        def handler(e):
+            if part == "area":
+                self._geo["area"] = (e.width, e.height)
+            else:
+                self._geo[part] = e.height
+            self.sync_native()
+        return handler
+
+    def menu_events(self) -> dict:
+        """Menus open above the preview: the mpv windows (always on top) step aside meanwhile."""
+        def opened(e):
+            self.menu_open = True
+            self.sync_native()
+
+        def closed(e):
+            self.menu_open = False
+            self.sync_native()
+        return {"on_open": opened, "on_cancel": closed, "on_select": closed}
+
+    def _native_rects(self) -> Dict[str, tuple]:
+        """Where the mpv windows go, in physical pixels."""
+        media = self.page.media
+        dpr = (media.device_pixel_ratio if media and media.device_pixel_ratio else 1.0)
+        x0 = (self.list_pane.width or 0) + HANDLE_W
+        y0 = self._geo["header"] + self._geo["toolbar"]
+        w, h = self._geo["area"]
+        if self.native_mode == "single":
+            rects = {"workspace": (x0, y0, w, h)}
+        else:  # the compare layout: preview_area padding 4, two panes 4 apart, pane padding 4
+            pw, ph = (w - 8 - 4) / 2, h - 8
+            rects = {}
+            for i, key in enumerate(("workspace", "library")):
+                px, py = x0 + 4 + i * (pw + 4), y0 + 4
+                rects[key] = (px + 4, py + 4 + PANE_TITLE_H + 2, pw - 8, ph - 8 - PANE_TITLE_H - PANE_CAPTION_H - 4)
+        return {k: tuple(int(round(v * dpr)) for v in r) for k, r in rects.items()}
+
+    def sync_native(self):
+        """Show the mpv windows over their places, or hide them (other screen, dialog, menu)."""
+        if self.native is None:
+            return
+        show = (self.native_mode is not None and self.browser.visible and not self.menu_open
+                and not self.dialog_open())
+        rects = self._native_rects() if show else {}
+        shown = {key for key, player in self.native.players.items() if player in self.native_active}
+        if self.native_mode == "compare" and "library" not in shown:
+            rects.pop("library", None)
+        try:
+            self.native.place({k: v for k, v in rects.items() if k in shown})
+        except Exception:
+            pass
+
+    async def native_ticker(self):
+        """Keep the mpv windows in place (dialogs come and go) and the time display current."""
+        while True:
+            await asyncio.sleep(0.25)
+            if self.native is None:
+                return
+            self.sync_native()
+            if not self.native_active or self._seeking:
+                continue
+            lead = self.native_active[0]
+            try:
+                pos, dur, paused = lead.time_pos, lead.duration, lead.pause
+            except Exception:
+                continue
+            self.play_button.icon = ft.Icons.PLAY_ARROW if paused else ft.Icons.PAUSE
+            self.seek_slider.max = max(dur or 0, 0.001)
+            self.seek_slider.value = min(pos or 0, self.seek_slider.max)
+            self.time_text.value = f"{_clock(pos)} / {_clock(dur)}"
+            try:
+                self.video_bar.update()
+            except Exception:
+                pass
+
+    def on_seek_start(self, e):
+        self._seeking = True
+
+    def on_seek_end(self, e):
+        self._seeking = False
+        for player in self.native_active:
+            try:
+                player.seek(float(self.seek_slider.value or 0), "absolute+exact")
+            except Exception:
+                pass
 
     def _make_video(self, path: str, muted: bool = False, on_load=None) -> ft.Control:
         if fv is None:
             return ft.Text("Video playback needs the flet-video package.", color=PREVIEW_FG)
-        # On Linux the inline player renders in software (no EGL under GTK/X11); decoding on the CPU
-        # is then cheaper than VA-API, whose frames would have to be copied back anyway.
-        config = fv.VideoConfiguration(hardware_decoding_api="no") if sys.platform.startswith("linux") else None
         return fv.Video(playlist=[fv.VideoMedia(path)], autoplay=True, muted=muted, expand=True,
-                        fill_color=PREVIEW_BG, filter_quality=ft.FilterQuality.MEDIUM,
-                        configuration=config, on_load=on_load)
+                        fill_color=PREVIEW_BG, filter_quality=ft.FilterQuality.MEDIUM, on_load=on_load)
 
     def show_video(self, path: str):
-        self.stop_videos()
+        self.stop_videos(keep=True)
+        self.preview_area.padding = 0
+        if self.native is not None:
+            player = self.native.player("workspace")
+            if not self.native.keep(path):  # leaving compare: the same video plays on
+                player.loadfile(path, mute="no", pause="no")
+            self.native.loaded = path
+            self.native_active = [player]
+            self.native_mode = "single"
+            self.preview_area.content = None
+            self.video_bar.visible = True
+            return
         self.video = self._make_video(path)
         self.videos = [self.video] if fv is not None else []
         self.preview_area.content = self.video
-        self.preview_area.padding = 0
 
-    def stop_videos(self):
+    def stop_videos(self, keep: bool = False):
+        """Stop playback and release the files (needed before moving them); with keep, the
+        workspace video goes on if it is shown again right away (compare on/off)."""
         self.video = None
         self.videos = []
         self._compare_video_for = None
+        if self.native is not None:
+            if keep:
+                self.native.stop("library")
+            else:
+                self.native.stop()
+        self.native_active = []
+        self.native_mode = None
+        self.video_bar.visible = False
         if isinstance(self.preview_area.content, ft.Control) and self.preview_area.content is not None:
             if fv is not None and (isinstance(self.preview_area.content, fv.Video) or
                                    isinstance(self.preview_area.content, ft.Row)):
                 self.preview_area.content = None
+        self.sync_native()
 
     async def _sync_videos(self, e=None):
         """The library copy starts later: restart both together so they run side by side."""
@@ -683,6 +846,8 @@ class ImageToolApp:
             threading.Thread(target=player.terminate, daemon=True).start()
 
     async def _pause_videos(self):
+        for player in self.native_active:
+            player.pause = True
         for video in self.videos:
             try:
                 await video.pause()
@@ -690,6 +855,12 @@ class ImageToolApp:
                 pass
 
     async def toggle_pause(self):
+        if self.native_active:
+            paused = not self.native_active[0].pause
+            for player in self.native_active:
+                player.pause = paused
+            self.play_button.icon = ft.Icons.PLAY_ARROW if paused else ft.Icons.PAUSE
+            return
         for video in self.videos:
             try:
                 await video.play_or_pause()
@@ -697,6 +868,14 @@ class ImageToolApp:
                 pass
 
     async def seek(self, seconds: float):
+        if self.native_active:
+            try:
+                target = max(0.0, (self.native_active[0].time_pos or 0) + seconds)
+                for player in self.native_active:
+                    player.seek(target, "absolute+exact")
+            except Exception:
+                pass
+            return
         if not self.videos:
             return
         try:
@@ -717,19 +896,39 @@ class ImageToolApp:
         lib_details = "   ·   ".join(p for p in (core.format_size(entry.size), entry.resolution, entry.taken) if p)
         if core.is_video(name):
             if full or self._compare_video_for != name:
-                self.stop_videos()
-                own = self._make_video(os.path.join(s.folder, name))
-                self.videos = [own] if fv is not None else []
+                self.stop_videos(keep=True)
+                own_path = os.path.join(s.folder, name)
+                if self.native is not None:
+                    player = self.native.player("workspace")
+                    if not self.native.keep(own_path):  # entering compare: the video plays on
+                        player.loadfile(own_path, mute="no", pause="no")
+                    self.native.loaded = own_path
+                    self.native_active = [player]
+                    self.native_mode = "compare"
+                    self.video_bar.visible = True
+                    own = ft.Container()
+                else:
+                    own = self._make_video(own_path)
+                    self.videos = [own] if fv is not None else []
                 self._compare_video_for = name
                 self._compare_panes = (self._pane("This workspace", own, s.file_line(name)),
                                        self._pane("Library", ft.ProgressRing(width=32, height=32),
                                                   f"{entry.path}\n{lib_details}"))
-            if c.library_video and len(self.videos) == 1:
+            lib_slot = self._compare_panes[1].content.controls[1]
+            if c.library_video and self.native_mode == "compare" and len(self.native_active) == 1:
+                lead = self.native_active[0]
+                lib = self.native.player("library")
+                # start where the workspace video is now, muted: both run in step
+                lib.loadfile(c.library_video, start=f"{lead.time_pos or 0:.2f}", mute="yes",
+                             pause="yes" if lead.pause else "no")
+                self.native_active.append(lib)
+                lib_slot.content = None
+            elif c.library_video and self.native is None and len(self.videos) == 1:
                 lib = self._make_video(c.library_video, muted=True, on_load=self._sync_videos)
                 self.videos.append(lib)
-                self._compare_panes[1].content.controls[1].content = lib
+                lib_slot.content = lib
             elif c.message:
-                self._compare_panes[1].content.controls[1].content = ft.Text(c.message, color=PREVIEW_FG)
+                lib_slot.content = ft.Text(c.message, color=PREVIEW_FG, text_align=ft.TextAlign.CENTER)
         else:
             self.stop_videos()
             path = os.path.join(s.folder, name)
@@ -761,10 +960,14 @@ class ImageToolApp:
 
     @staticmethod
     def _pane(title: str, content: ft.Control, caption: str) -> ft.Container:
+        # title and caption have fixed heights: the mpv windows are placed by computation
         return ft.Container(ft.Column([
-            ft.Text(title, size=12, weight=ft.FontWeight.W_600, color=PREVIEW_FG, text_align=ft.TextAlign.CENTER),
+            ft.Container(ft.Text(title, size=12, weight=ft.FontWeight.W_600, color=PREVIEW_FG,
+                                 text_align=ft.TextAlign.CENTER), height=PANE_TITLE_H,
+                         alignment=ft.Alignment.CENTER),
             ft.Container(content, expand=True, alignment=ft.Alignment.CENTER),
-            ft.Text(caption, size=11, color=PREVIEW_MUTED, selectable=True),
+            ft.Container(ft.Text(caption, size=11, color=PREVIEW_MUTED, selectable=True, no_wrap=True,
+                                 overflow=ft.TextOverflow.ELLIPSIS, max_lines=2), height=PANE_CAPTION_H),
         ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), expand=True, bgcolor="#202026",
             border_radius=6, padding=4)
 
@@ -967,7 +1170,74 @@ class ImageToolApp:
                     w.left, w.top = int(win.left), int(win.top)
             self.close_player()
             self.session.shutdown()
+            if self.native is not None:
+                native, self.native = self.native, None
+                native.shutdown()
             await win.destroy()
+
+
+def _clock(seconds: Optional[float]) -> str:
+    if seconds is None:
+        return "--:--"
+    seconds = int(seconds)
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+class NativeVideo:
+    """mpv players drawing into X child windows of the app window (see x11video): GPU output."""
+
+    def __init__(self, display: "x11video.Display", parent: int):
+        self.display = display
+        self.parent = parent
+        self.surfaces: Dict[str, x11video.Surface] = {}
+        self.players: Dict[str, object] = {}
+        self.loaded: Optional[str] = None   # the file in the workspace player, until stopped
+
+    def player(self, key: str):
+        if key not in self.players:
+            surface = x11video.Surface(self.display, self.parent, background=int(PREVIEW_BG[1:], 16))
+            options = dict(wid=str(surface.xid), keep_open="yes", input_default_bindings=False,
+                           input_vo_keyboard=False, input_cursor=False, osc=False, hwdec="auto-safe")
+            try:
+                player = mpv.MPV(background=PREVIEW_BG, **options)
+            except Exception:  # option name differs between mpv versions
+                player = mpv.MPV(**options)
+            self.surfaces[key] = surface
+            self.players[key] = player
+        return self.players[key]
+
+    def place(self, rects: Dict[str, tuple]):
+        for key, surface in self.surfaces.items():
+            if key in rects:
+                surface.place(*rects[key])
+            else:
+                surface.hide()
+
+    def keep(self, path: str) -> bool:
+        """Is `path` still loaded in the workspace player (not stopped meanwhile)?"""
+        return self.loaded == path and "workspace" in self.players
+
+    def stop(self, *keys: str):
+        """Stop the players (all without keys) and release their files."""
+        for key, player in self.players.items():
+            if keys and key not in keys:
+                continue
+            if key == "workspace":
+                self.loaded = None
+            try:
+                player.command("stop")
+            except Exception:
+                pass
+
+    def shutdown(self):
+        for player in self.players.values():
+            try:
+                player.terminate()
+            except Exception:
+                pass
+        for surface in self.surfaces.values():
+            surface.destroy()
+        self.display.close()
 
 
 class LibraryDialog:

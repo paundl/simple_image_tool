@@ -45,7 +45,7 @@ SHORTCUTS = (
                        ("D", "Next file already in the library"),
                        ("Ctrl+F", "Search file names (Esc clears)"))),
     ("Videos", (("Space", "Play / pause"), ("←  /  →", f"Back / forward {SEEK_STEP_SECONDS} seconds"),
-                ("Enter", "Play in a separate window (smooth)"))),
+                ("Enter", "Play in a separate window"))),
     ("Library", (("C", "Compare with library (side by side)"),)),
     ("Window", (("?  /  F1", "Keyboard shortcuts"), ("F12", "Show / hide the console"))),
 )

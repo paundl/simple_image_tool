@@ -90,8 +90,9 @@ user `imagetool` and the password, and click "Test connection". The tool creates
 * `app.py` is a second front end built with [Flet](https://flet.dev) (Flutter): same features, files, tags,
   library index and settings as `main.py`, with a fresh Material design (toolbar, file chips, dark preview,
   console drawer, light/dark theme)
-* videos play inline; on Linux the inline player can only render in software, so for smooth playback press
-  Enter ("Play in window") to open the video in a separate mpv window (GPU accelerated)
+* videos: on Linux/X11 libmpv draws them straight into the window (a child X window over the preview,
+  GPU accelerated, as smooth as `main.py`); elsewhere Flet's own player is used, and Enter opens the
+  video in a separate mpv window. Needs libmpv and `pip install mpv` (already in requirements.txt)
 * run it with `python app.py` (after `pip install -r requirements.txt`); the first start downloads the
   Flet desktop client (~100 MB, kept in `~/.flet`)
 * the logic shared by both interfaces is in `core.py` (tested in `tests/test_core.py`)

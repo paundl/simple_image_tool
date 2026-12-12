@@ -16,6 +16,7 @@ import time
 
 import fileops
 import library
+import ui
 
 # In the Linux executable, make python-mpv load the libmpv bundled with it. Otherwise
 # find_library picks the system libmpv, whose dependencies clash with the bundled libs.
@@ -151,17 +152,26 @@ class FileList(ttk.Treeview):
         # copy the configured options: Font.copy() takes the already scaled size,
         # which Tk then scales again on HiDPI screens (double-size text)
         self.bold_font = tkfont.Font(**{**self.font.configure(), "weight": "bold"})
-        row_height = max(self.font.metrics("linespace"), self.bold_font.metrics("linespace")) + 4
-        ttk.Style(master).configure("FileList.Treeview", rowheight=row_height)
+        self.row_height = max(self.font.metrics("linespace"), self.bold_font.metrics("linespace")) + 6
+        self.apply_style()
         self.column("#0", width=self.font.measure("0") * width_chars, stretch=True)
+
+    def apply_style(self):
+        """Row height for the bold font and the tag chips (again after a theme switch:
+        style settings belong to the theme)."""
+        ttk.Style(self).configure("FileList.Treeview", rowheight=self.row_height)
 
     def set_rows(self, rows: List[str]):
         self.delete(*self.get_children())
         for i, text in enumerate(rows):
             self.insert("", tk.END, iid=str(i), text=text)
 
-    def set_row(self, index: int, text: str, tags=()):
-        self.item(str(index), text=text, tags=tags)
+    def set_row(self, index: int, text: str, tags=(), image=""):
+        self.item(str(index), text=text, tags=tags, image=image)
+
+    def row_image(self, index: int) -> str:
+        image = self.item(str(index), "image")
+        return str(image[0]) if image else ""
 
     def row_text(self, index: int) -> str:
         return self.item(str(index), "text")
@@ -201,31 +211,31 @@ class LibraryDialog(tk.Toplevel):
         s = app.lib_settings
         pad = {"padx": 6, "pady": 3}
 
-        body = tk.Frame(self, padx=12, pady=10)
+        body = ttk.Frame(self, padding=(16, 12))
         body.pack(fill=tk.BOTH, expand=True)
         body.columnconfigure(1, weight=1)
-        tk.Label(body, text="Library path:").grid(row=0, column=0, sticky="w", **pad)
+        ttk.Label(body, text="Library path:").grid(row=0, column=0, sticky="w", **pad)
         self.path_var = tk.StringVar(value=s.path)
-        self.path_entry = tk.Entry(body, textvariable=self.path_var, width=50)
+        self.path_entry = ttk.Entry(body, textvariable=self.path_var, width=50)
         self.path_entry.grid(row=0, column=1, sticky="ew", **pad)
-        tk.Button(body, text="Browse…", command=self.browse).grid(row=0, column=2, sticky="ew", **pad)
-        tk.Label(body, text="Status:").grid(row=1, column=0, sticky="w", **pad)
-        self.status_label = tk.Label(body, anchor="w")
+        ttk.Button(body, text="Browse…", command=self.browse).grid(row=0, column=2, sticky="ew", **pad)
+        ttk.Label(body, text="Status:").grid(row=1, column=0, sticky="w", **pad)
+        self.status_label = ttk.Label(body, anchor="w")
         self.status_label.grid(row=1, column=1, sticky="ew", **pad)
-        tk.Button(body, text="Check again", command=self.check_again).grid(row=1, column=2, sticky="ew", **pad)
+        ttk.Button(body, text="Check again", command=self.check_again).grid(row=1, column=2, sticky="ew", **pad)
 
-        db = tk.LabelFrame(body, text="Hash database (never stored on the library)", padx=8, pady=6)
+        db = ttk.LabelFrame(body, text="Hash database (never stored on the library)", padding=(10, 6))
         db.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 4))
         db.columnconfigure(2, weight=1)
         self.backend_var = tk.StringVar(value=s.backend)
-        tk.Radiobutton(db, text="Local file", value=library.BACKEND_SQLITE, variable=self.backend_var,
+        ttk.Radiobutton(db, text="Local file", value=library.BACKEND_SQLITE, variable=self.backend_var,
                        command=self.refresh).grid(row=0, column=0, sticky="w")
         self.sqlite_var = tk.StringVar(value=s.index_file)
-        self.sqlite_entry = tk.Entry(db, textvariable=self.sqlite_var)
+        self.sqlite_entry = ttk.Entry(db, textvariable=self.sqlite_var)
         self.sqlite_entry.grid(row=0, column=1, columnspan=4, sticky="ew", **pad)
-        tk.Label(db, text="on this computer's disk – not on a network share", fg="gray40",
-                 font=("TkDefaultFont", 8)).grid(row=1, column=1, columnspan=4, sticky="w", padx=6)
-        tk.Radiobutton(db, text="Server (PostgreSQL)", value=library.BACKEND_POSTGRES,
+        ttk.Label(db, text="on this computer's disk – not on a network share", foreground=app.colors["muted"],
+                  font="AppCaptionFont").grid(row=1, column=1, columnspan=4, sticky="w", padx=6)
+        ttk.Radiobutton(db, text="Server (PostgreSQL)", value=library.BACKEND_POSTGRES,
                        variable=self.backend_var, command=self.refresh).grid(row=2, column=0, sticky="w")
         self.server_vars = {"pg_host": tk.StringVar(value=s.pg_host),
                             "pg_port": tk.StringVar(value=str(s.pg_port)),
@@ -236,44 +246,44 @@ class LibraryDialog(tk.Toplevel):
         fields = (("host", "pg_host", 2, 1), ("port", "pg_port", 2, 3),
                   ("database", "pg_db", 3, 1), ("user", "pg_user", 3, 3))
         for label, key, row, column in fields:
-            tk.Label(db, text=label).grid(row=row, column=column, sticky="e", padx=(6, 2))
-            entry = tk.Entry(db, textvariable=self.server_vars[key], width=16 if key != "pg_port" else 7)
+            ttk.Label(db, text=label).grid(row=row, column=column, sticky="e", padx=(6, 2))
+            entry = ttk.Entry(db, textvariable=self.server_vars[key], width=16 if key != "pg_port" else 7)
             entry.grid(row=row, column=column + 1, sticky="ew", pady=2)
             self.server_entries.append(entry)
-        tk.Label(db, text="password").grid(row=4, column=1, sticky="e", padx=(6, 2))
-        self.password_entry = tk.Entry(db, textvariable=self.password_var, show="*", width=16)
+        ttk.Label(db, text="password").grid(row=4, column=1, sticky="e", padx=(6, 2))
+        self.password_entry = ttk.Entry(db, textvariable=self.password_var, show="*", width=16)
         self.password_entry.grid(row=4, column=2, sticky="ew", pady=2)
         self.server_entries.append(self.password_entry)
-        self.password_hint = tk.Label(db, fg="gray40", font=("TkDefaultFont", 8), anchor="w")
+        self.password_hint = ttk.Label(db, foreground=app.colors["muted"], font="AppCaptionFont", anchor="w")
         self.password_hint.grid(row=4, column=3, columnspan=2, sticky="w", padx=6)
-        tk.Button(db, text="Test connection", command=self.test_connection).grid(
+        ttk.Button(db, text="Test connection", command=self.test_connection).grid(
             row=5, column=0, sticky="w", pady=(6, 0))
-        self.db_label = tk.Label(db, anchor="w", justify=tk.LEFT,
+        self.db_label = ttk.Label(db, anchor="w", justify=tk.LEFT,
                                  wraplength=tkfont.nametofont("TkDefaultFont").measure("0") * 45)
         self.db_label.grid(row=5, column=1, columnspan=4, sticky="ew", padx=6, pady=(6, 0))
 
-        index = tk.Frame(body)
+        index = ttk.Frame(body)
         index.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         index.columnconfigure(0, weight=1)
-        self.count_label = tk.Label(index, anchor="w")
+        self.count_label = ttk.Label(index, anchor="w")
         self.count_label.grid(row=0, column=0, columnspan=2, sticky="ew")
         self.progress = ttk.Progressbar(index, maximum=100)
         self.progress.grid(row=1, column=0, sticky="ew", pady=4)
-        self.cancel_button = tk.Button(index, text="Cancel scan", command=app.cancel_scan)
+        self.cancel_button = ttk.Button(index, text="Cancel scan", command=app.cancel_scan)
         self.cancel_button.grid(row=1, column=1, padx=(6, 0))
-        self.scan_label = tk.Label(index, anchor="w", fg="gray30")
+        self.scan_label = ttk.Label(index, anchor="w", foreground=app.colors["muted"])
         self.scan_label.grid(row=2, column=0, columnspan=2, sticky="ew")
 
-        buttons = tk.Frame(body)
+        buttons = ttk.Frame(body)
         buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        self.rescan_button = tk.Button(buttons, text="Rescan (new/changed files)", command=self.rescan)
+        self.rescan_button = ttk.Button(buttons, text="Rescan (new/changed files)", command=self.rescan)
         self.rescan_button.pack(side=tk.TOP, anchor="w", pady=2)
-        self.change_button = tk.Button(buttons, text="Change path: forget index and rescan…",
+        self.change_button = ttk.Button(buttons, text="Change path: forget index and rescan…",
                                        command=self.change_path)
         self.change_button.pack(side=tk.TOP, anchor="w", pady=2)
-        self.hint_label = tk.Label(buttons, fg="gray30", anchor="w", justify=tk.LEFT)
+        self.hint_label = ttk.Label(buttons, foreground=app.colors["muted"], anchor="w", justify=tk.LEFT)
         self.hint_label.pack(side=tk.LEFT)
-        tk.Button(buttons, text="Close", width=10, command=self.close).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="Close", width=10, command=self.close).pack(side=tk.RIGHT)
 
         self.path_var.trace_add("write", lambda *a: self.refresh())
         self.refresh()
@@ -379,15 +389,16 @@ class LibraryDialog(tk.Toplevel):
 
     def refresh(self):
         app, s, st = self.app, self.app.lib_settings, self.app.lib_state
+        c = app.colors
         if not s.configured:
-            status, color = "no library set", "gray30"
+            status, color = "no library set", c["muted"]
         elif app.lib_checking and st.library is None:
-            status, color = "checking…", "gray30"
+            status, color = "checking…", c["muted"]
         elif st.library:
-            status, color = "reachable", "dark green"
+            status, color = "reachable", c["ok"]
         else:
-            status, color = "not reachable", "firebrick"
-        self.status_label.config(text=status, fg=color)
+            status, color = "not reachable", c["error"]
+        self.status_label.config(text=status, foreground=color)
 
         server = self.backend_var.get() == library.BACKEND_POSTGRES
         self.sqlite_entry.config(state=tk.DISABLED if server else tk.NORMAL)
@@ -396,14 +407,14 @@ class LibraryDialog(tk.Toplevel):
         has_pw = bool(app.passwords.get(s.pg_user, s.pg_host)) if server and s.pg_host else False
         self.password_hint.config(text=f"stored in {app.passwords.location}" if has_pw else "")
         if app.lib_checking:
-            self.db_label.config(text="checking…", fg="gray30")
+            self.db_label.config(text="checking…", foreground=app.colors["muted"])
         elif st.database:
             where = "" if s.backend == library.BACKEND_SQLITE else f" to {s.database_label()}"
-            self.db_label.config(text=f"connected{where}", fg="dark green")
+            self.db_label.config(text=f"connected{where}", foreground=c["ok"])
         elif st.db_message:
-            self.db_label.config(text=f"not reachable: {st.db_message}", fg="firebrick")
+            self.db_label.config(text=f"not reachable: {st.db_message}", foreground=c["error"])
         else:
-            self.db_label.config(text="", fg="gray30")
+            self.db_label.config(text="", foreground=app.colors["muted"])
 
         count = f"{st.count:,}".replace(",", " ")
         self.count_label.config(text=f"{count} files indexed        Last scan: {st.last_scan or 'never'}"
@@ -430,6 +441,8 @@ class LibraryDialog(tk.Toplevel):
         else:
             hint = ""
         self.hint_label.config(text=hint)
+        for label in (self.scan_label, self.hint_label):
+            label.config(foreground=c["muted"])
 
 
 class ImageBrowserApp:
@@ -441,24 +454,33 @@ class ImageBrowserApp:
     WATCH_INTERVAL_MS = 30000                  # re-check the library while compare mode is on
     LIBRARY_CACHE_SIZE = 8                     # library images kept in memory (compare mode)
     DUP_MARKERS = {fileops.DUP: "=", fileops.PARTIAL: "≈"}
-    DUP_COLORS = {fileops.DUP: "#ffd9a8", fileops.PARTIAL: "#fff0dc"}  # light orange, paler: partly
     FILTERS = (("all", "All"), ("new", "New"), ("dup", "Duplicates"))
     # degrees clockwise -> PIL transpose (PIL's ROTATE_* turn counter-clockwise)
     TURNS = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
     TAG_OUTTAKE = fileops.TAG_OUTTAKE
     TAG_DELETE = fileops.TAG_DELETE
-    TAG_COLORS = {fileops.TAG_OUTTAKE: "blue", fileops.TAG_DELETE: "red3"}
-    TAG_ICONS = {fileops.TAG_OUTTAKE: "😞", fileops.TAG_DELETE: "🗑"}
+    TAG_LABELS = {fileops.TAG_OUTTAKE: "outtake", fileops.TAG_DELETE: "delete"}  # chips in the list
     TAGS_FILENAME = ".image_tags.json"
+    EMPTY_HINT = ("Select a file on the left to preview it.\n\n"
+                  "Tag with 1 (outtake) or 2 (delete), then “Move tagged files”.\n"
+                  "Press ? for all keyboard shortcuts.")
+    MIN_SIZE = (820, 520)
+    LOG_FILENAME = "console.log"
+    LOG_MAX_BYTES = 1_000_000
 
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Image Browser")
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        win_w, win_h = int(screen_w * 0.75), int(screen_h * 0.75)
-        pos_x, pos_y = (screen_w - win_w) // 2, (screen_h - win_h) // 2
-        self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.ui_state = ui.UiState.load(config_dir())
+        self._restore_geometry()
+        self.theme = ui.resolve_theme(self.ui_state.theme)
+        self.themed = ui.apply_theme(root, self.theme)
+        self.colors = ui.palette(self.theme)
+        self._create_fonts()
+        self.console_visible = False
+        self.unread = 0                       # warnings/errors logged while the console was hidden
+        self._chips: Dict[str, ImageTk.PhotoImage] = {}
+        self._icons: Dict[str, ImageTk.PhotoImage] = {}
 
         self.current_folder = ""
         self.tags: Dict[str, List[str]] = {}
@@ -509,7 +531,15 @@ class ImageBrowserApp:
             self.file_list.bind(key, self.toggle_compare)
         for key in ('d', 'D'):
             self.file_list.bind(key, self.next_duplicate)
+        self.file_list.bind('<question>', lambda e: self.show_shortcuts())
+        self.file_list.bind('<Home>', lambda e: self._jump(0))
+        self.file_list.bind('<End>', lambda e: self._jump(len(self.filenames) - 1))
+        self.root.bind_all('<Control-f>', lambda e: self._focus_search())
+        self.root.bind_all('<F1>', lambda e: self.show_shortcuts())
+        self.root.bind_all('<F12>', lambda e: self.toggle_console())
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self._apply_colors()
+        self._trim_log_file()
         self._poll_video()
         self.show_workspace_screen()
         self._update_library_ui()
@@ -520,114 +550,80 @@ class ImageBrowserApp:
         self._create_menu()
 
         # Not packed yet: the workspace screen is shown first
-        self.browser_frame = tk.Frame(self.root)
-        self.paned_window = tk.PanedWindow(self.browser_frame, orient=tk.HORIZONTAL, sashrelief=tk.RAISED)
+        self.browser_frame = ttk.Frame(self.root)
+        self._create_toolbar()
+        self._create_status_bar()
 
-        # Left Column - Listbox
-        self.left_frame = tk.Frame(self.paned_window)
-        # width in characters (Tk default 20); the pane starts at this size
-        self.file_list = FileList(self.left_frame, width_chars=30)
-        # tagged files: bold, in the colour of their tag
-        self.file_list.tag_configure("tagged", font=self.file_list.bold_font)
-        for tag, color in self.TAG_COLORS.items():
-            self.file_list.tag_configure(tag, foreground=color)
-        for status, color in self.DUP_COLORS.items():
-            self.file_list.tag_configure(status, background=color)
-        # filter by duplicate status, below the list (only usable while the check is on)
-        # above the list (so only while a workspace is open): the folder in the file browser
-        self.open_folder_button = tk.Button(self.left_frame, text="📂 Open folder", takefocus=0,
-                                            command=self.show_in_file_browser)
-        self.open_folder_button.pack(side=tk.TOP, fill=tk.X)
-        filter_bar = tk.Frame(self.left_frame)
-        filter_bar.pack(side=tk.BOTTOM, fill=tk.X)
-        tk.Label(filter_bar, text="Show:").pack(side=tk.LEFT, padx=(2, 4))
+        # the console is a drawer under the main area, only added while shown
+        self.v_paned = ttk.PanedWindow(self.browser_frame, orient=tk.VERTICAL)
+        self.v_paned.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.paned_window = ttk.PanedWindow(self.v_paned, orient=tk.HORIZONTAL)
+        self.v_paned.add(self.paned_window, weight=1)
+        self._create_console()
+
+        # Left column: search + filter, file list
+        self.left_frame = ttk.Frame(self.paned_window)
+        search = ttk.Frame(self.left_frame, padding=(8, 8, 8, 4))
+        search.pack(side=tk.TOP, fill=tk.X)
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(search, textvariable=self.search_var, width=12)
+        self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ui.Tooltip(self.search_entry, "Show only files whose name contains this text (Esc clears)")
+        self.search_var.trace_add("write", lambda *a: self.apply_filter(keep_focus=True))
+        self.search_entry.bind("<Escape>", self._clear_search)
+        for key in ("<Return>", "<Down>"):
+            self.search_entry.bind(key, lambda e: self._focus_list())
+        # All / New / Duplicates: only usable while the duplicate check is on
         self.filter_var = tk.StringVar(value="all")
-        self.filter_buttons = []
-        for value, label in self.FILTERS:
-            button = tk.Radiobutton(filter_bar, text=label, value=value, variable=self.filter_var,
-                                    indicatoron=0, padx=6, takefocus=0, command=self.apply_filter)
-            button.pack(side=tk.LEFT)
-            self.filter_buttons.append(button)
+        self.filter_label_var = tk.StringVar(value=dict(self.FILTERS)["all"])
+        self.filter_box = ttk.Combobox(search, textvariable=self.filter_label_var, state="readonly",
+                                       values=[label for _, label in self.FILTERS], width=10,
+                                       takefocus=False)
+        self.filter_box.pack(side=tk.LEFT, padx=(6, 0))
+        self.filter_box.bind("<<ComboboxSelected>>", self._on_filter_selected)
+        ui.Tooltip(self.filter_box, lambda: "" if self.statuses else
+                   "Filtering by library needs the duplicate check (Settings → Library…)")
+
+        list_frame = ttk.Frame(self.left_frame, padding=(8, 0, 0, 8))
+        list_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        # width in characters; the pane starts at this size
+        self.file_list = FileList(list_frame, width_chars=30)
+        self.file_list.tag_configure("tagged", font=self.file_list.bold_font)
         # the scrollbar sits next to the list; packed inside it, it shrank the list to its own size
-        scrollbar = tk.Scrollbar(self.left_frame, command=self.file_list.yview)
+        scrollbar = ttk.Scrollbar(list_frame, command=self.file_list.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.file_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.file_list.config(yscrollcommand=scrollbar.set)
         self.file_list.bind('<<TreeviewSelect>>', self.on_image_select)
 
-        # Legend
-        legend_text = ("how to use\n * select folder with images/videos\n * navigate with arrow keys\n"
-                       " * tag with [1] 😞 outtake, [2] 🗑 delete\n * Actions -> Move files moves them\n   to OUTTAKES / DELETE\n"
-                       " * [r] / [R] rotate right / left\n"
-                       "videos\n * [space] play / pause\n * [←] / [→] seek 5 s\n"
-                       "library\n * = already in library, ≈ partly\n * [d] next duplicate, [c] compare")
-        bottom_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
-        bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
-
-        # Status of the library / database / duplicate check, above the console
-        status_bar = tk.Frame(self.browser_frame, bd=1, relief=tk.SUNKEN)
-        status_bar.pack(side=tk.BOTTOM, fill=tk.X)
-        tk.Button(status_bar, text="Library…", takefocus=0, pady=0,
-                  command=self.open_library_settings).pack(side=tk.RIGHT, padx=2)
-        self.retry_button = tk.Button(status_bar, text="Check again", takefocus=0, pady=0,
-                                      command=self.check_library)
-        self.retry_button.pack(side=tk.RIGHT, padx=2)
-        self.status_label = tk.Label(status_bar, anchor="w", padx=5)
-        self.status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.legend_label = tk.Label(bottom_bar, text=legend_text, justify=tk.LEFT,
-                                     anchor="nw", font=("TkDefaultFont", 8, "italic"),
-                                     padx=5, pady=5)
-        self.legend_label.pack(side=tk.LEFT, fill=tk.Y)
-
-        # Console - output of actions
-        console_frame = tk.Frame(bottom_bar)
-        console_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        console_scroll = tk.Scrollbar(console_frame)
-        console_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.console = tk.Text(console_frame, height=8, wrap=tk.WORD, state=tk.DISABLED,
-                               takefocus=0, bg="black", fg="gray85",
-                               font=("TkFixedFont", 9), yscrollcommand=console_scroll.set)
-        self.console.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        console_scroll.config(command=self.console.yview)
-        self.console.tag_configure("warning", foreground="orange")
-        self.console.tag_configure("error", foreground="tomato")
-        self.console.tag_configure("time", foreground="gray50")
-
-        self.paned_window.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-
-        # Right Column - Preview
-        self.right_frame = tk.Frame(self.paned_window, bg="gray")
-        header = tk.Frame(self.right_frame, bg="gray")
-        header.pack(side=tk.TOP, fill=tk.X)
-        self.compare_button = tk.Button(header, text="Compare: OFF (C)", takefocus=0,
-                                        command=self.toggle_compare)
-        self.compare_button.pack(side=tk.RIGHT, padx=4, pady=2)
-        self.compare_reason = tk.Label(header, bg="gray", fg="gray90", anchor="e")
-        self.compare_reason.pack(side=tk.RIGHT)
+        # Right column: preview on a neutral dark background, caption below
+        self.right_frame = tk.Frame(self.paned_window, bg=ui.PREVIEW_BG)
         # file details and duplicate information of the selected file
-        self.info_label = tk.Label(self.right_frame, bg="gray", fg="white", justify=tk.LEFT,
-                                   anchor="w", padx=6)
+        self.info_label = tk.Label(self.right_frame, bg=ui.PREVIEW_BG, fg=ui.PREVIEW_FG, justify=tk.LEFT,
+                                   anchor="w", padx=12, pady=6)
         self.info_label.pack(side=tk.BOTTOM, fill=tk.X)
-        self.content_frame = tk.Frame(self.right_frame, bg="gray")
+        self.content_frame = tk.Frame(self.right_frame, bg=ui.PREVIEW_BG)
         self.content_frame.pack(fill=tk.BOTH, expand=True)
-        self.preview_label = tk.Label(self.content_frame, text="Select an image or video to preview", bg="gray", fg="white")
+        self.preview_label = tk.Label(self.content_frame, text=self.EMPTY_HINT, bg=ui.PREVIEW_BG,
+                                      fg=ui.PREVIEW_FG, justify=tk.CENTER)
         self.preview_label.pack(fill=tk.BOTH, expand=True)
 
         # Compare mode: workspace and library image side by side (instead of preview_label)
-        self.compare_frame = tk.Frame(self.content_frame, bg="gray")
+        self.compare_frame = tk.Frame(self.content_frame, bg=ui.PREVIEW_BG)
         self.compare_frame.rowconfigure(0, weight=1)
         self.compare_panes = {}
         self.compare_videos = {}
         for column, (side, title) in enumerate((("workspace", "This workspace"), ("library", "Library"))):
             self.compare_frame.columnconfigure(column, weight=1, uniform="compare")
-            pane = tk.Frame(self.compare_frame, bg="gray25")
-            pane.grid(row=0, column=column, sticky="nsew", padx=2, pady=2)
+            pane = tk.Frame(self.compare_frame, bg=ui.PANE_BG)
+            pane.grid(row=0, column=column, sticky="nsew", padx=4, pady=4)
             pane.pack_propagate(False)  # the image never resizes the pane
-            tk.Label(pane, text=title, bg="gray25", fg="white",
-                     font=("TkDefaultFont", 10, "bold")).pack(side=tk.TOP, fill=tk.X)
-            caption = tk.Label(pane, bg="gray25", fg="white", justify=tk.LEFT, anchor="w", padx=4)
+            tk.Label(pane, text=title, bg=ui.PANE_BG, fg=ui.PREVIEW_FG, pady=4,
+                     font=self.bold_font).pack(side=tk.TOP, fill=tk.X)
+            caption = tk.Label(pane, bg=ui.PANE_BG, fg=ui.PREVIEW_FG, justify=tk.LEFT, anchor="w",
+                               padx=8, pady=4)
             caption.pack(side=tk.BOTTOM, fill=tk.X)
-            image = tk.Label(pane, bg="gray25", fg="white", wraplength=300)
+            image = tk.Label(pane, bg=ui.PANE_BG, fg=ui.PREVIEW_FG, wraplength=300)
             image.pack(fill=tk.BOTH, expand=True)
             self.compare_panes[side] = (image, caption)
             # shown instead of the image label when a video pair is compared
@@ -639,34 +635,66 @@ class ImageBrowserApp:
         self.video_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         # playback controls: shared by the single video and a compared video pair
-        controls = self.video_controls = tk.Frame(self.right_frame)
-        self.play_button = tk.Button(controls, text="Pause", width=6, takefocus=0,
-                                     command=self._on_play_button)
-        self.play_button.pack(side=tk.LEFT, padx=4, pady=2)
-        self.time_label = tk.Label(controls, text="--:-- / --:--", width=16)
-        self.time_label.pack(side=tk.RIGHT, padx=4)
-        self.seek_scale = tk.Scale(controls, orient=tk.HORIZONTAL, showvalue=0,
-                                   from_=0, to=1, resolution=0.1, takefocus=0)
-        self.seek_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        controls = self.video_controls = ttk.Frame(self.right_frame, padding=(8, 4))
+        self.play_button = ttk.Button(controls, text="Pause", width=7, takefocus=False,
+                                      command=self._on_play_button)
+        self.play_button.pack(side=tk.LEFT)
+        self.time_label = ttk.Label(controls, text="--:-- / --:--", width=14, anchor="e")
+        self.time_label.pack(side=tk.RIGHT)
+        self.seek_scale = ttk.Scale(controls, orient=tk.HORIZONTAL, from_=0, to=1, takefocus=False)
+        self.seek_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
         self.seek_scale.bind('<ButtonPress-1>', self._on_seek_press)
         self.seek_scale.bind('<ButtonRelease-1>', self._on_seek_release)
 
-        self.paned_window.add(self.left_frame, stretch="never")
-        self.paned_window.add(self.right_frame, stretch="always")
+        self.paned_window.add(self.left_frame, weight=0)
+        self.paned_window.add(self.right_frame, weight=1)
+        self.paned_window.bind("<Configure>", self._restore_panes, add="+")
+
+    def _focus_list(self):
+        self.file_list.focus_set()
+        if self.filenames and self.file_list.selected_index() < 0:
+            self.file_list.select(0)
+            self.on_image_select(None)
+        return "break"
+
+    def _jump(self, index: int):
+        """Home / End: first / last viewable file."""
+        if self.filenames:
+            self.last_idx = -1 if index == 0 else len(self.filenames)  # direction for skipping RAW files
+            self.file_list.select(index)
+            self.on_image_select(None)
+        return "break"
+
+    def _focus_search(self):
+        if self.browser_frame.winfo_manager():
+            self.search_entry.focus_set()
+            self.search_entry.select_range(0, tk.END)
+        return "break"
+
+    def _clear_search(self, event=None):
+        self.search_var.set("")
+        return self._focus_list()
+
+    def _on_filter_selected(self, event=None):
+        labels = {label: value for value, label in self.FILTERS}
+        self.filter_var.set(labels.get(self.filter_label_var.get(), "all"))
+        self.apply_filter()
 
     def _create_menu(self):
         """Menu bar built from menu buttons: unlike Tk's native menu bar it can put
         Settings at the right end of the window."""
-        bar = self.menu_bar = tk.Frame(self.root, bd=1, relief=tk.RAISED)
+        bar = self.menu_bar = tk.Frame(self.root, bd=0)
         bar.pack(side=tk.TOP, fill=tk.X)
         self.menus: Dict[str, tk.Menu] = {}
+        self.menu_buttons: List[tk.Menubutton] = []
 
         def cascade(label: str, side=tk.LEFT) -> tk.Menu:
-            button = tk.Menubutton(bar, text=label, relief=tk.FLAT, padx=8, pady=2)
+            button = tk.Menubutton(bar, text=label, relief=tk.FLAT, padx=10, pady=4)
             menu = tk.Menu(button, tearoff=0)
             button.config(menu=menu)
             button.pack(side=side)
             self.menus[label] = menu
+            self.menu_buttons.append(button)
             return menu
 
         file_menu = cascade("File")
@@ -676,41 +704,178 @@ class ImageBrowserApp:
         file_menu.add_command(label="Exit", command=self.quit)
 
         action_menu = cascade("Actions")
-        action_menu.add_command(label="Move files (outtakes and delete)", command=self.move_files)
-        action_menu.add_command(label="Move to OUTTAKES", command=self.move_outtakes)
-        action_menu.add_command(label="Move all raw images to dir RAW", command=self.move_all_nef_to_raw_dir)
+        action_menu.add_command(label="Open folder", command=self.show_in_file_browser)
         action_menu.add_separator()
-        action_menu.add_command(label="Tag duplicates (already in library) as delete",
+        action_menu.add_command(label="Tag as outtake", accelerator="1",
+                                command=lambda: self.toggle_tag(self.TAG_OUTTAKE))
+        action_menu.add_command(label="Tag to delete", accelerator="2",
+                                command=lambda: self.toggle_tag(self.TAG_DELETE))
+        action_menu.add_command(label="Move tagged files", command=self.move_files)
+        action_menu.add_command(label="Move outtakes only", command=self.move_outtakes)
+        action_menu.add_command(label="Move RAW files to folder RAW", command=self.move_all_nef_to_raw_dir)
+        action_menu.add_separator()
+        action_menu.add_command(label="Compare with library", accelerator="C", command=self.toggle_compare)
+        action_menu.add_command(label="Tag duplicates (already in library) to delete",
                                 command=self.tag_duplicates_for_delete)
         action_menu.add_separator()
         action_menu.add_command(label="Remove all tags", command=self.remove_all_tags)
 
+        # right end: Settings last, Help just left of it
         settings_menu = cascade("Settings", side=tk.RIGHT)
         settings_menu.add_command(label="Library…", command=self.open_library_settings)
+        settings_menu.add_separator()
+        self.theme_var = tk.StringVar(value=self.ui_state.theme)
+        for value, label in ((ui.THEME_SYSTEM, "Theme: follow the system"), (ui.THEME_LIGHT, "Theme: light"),
+                             (ui.THEME_DARK, "Theme: dark")):
+            settings_menu.add_radiobutton(label=label, value=value, variable=self.theme_var,
+                                          command=lambda: self.set_theme(self.theme_var.get()))
+        help_menu = cascade("Help", side=tk.RIGHT)
+        help_menu.add_command(label="Keyboard shortcuts", accelerator="? / F1", command=self.show_shortcuts)
+        help_menu.add_command(label="Console", accelerator="F12", command=self.toggle_console)
+
+    def _create_toolbar(self):
+        """The main actions as buttons (icon + name + shortcut). Clicking one leaves the
+        keyboard focus on the file list, so the keys keep working."""
+        bar = self.toolbar = ttk.Frame(self.browser_frame, padding=(8, 6))
+        bar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Separator(self.browser_frame, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+        self.toolbar_buttons: Dict[str, ttk.Button] = {}
+
+        def button(key, text, icon, command, tooltip, style="Toolbutton", side=tk.LEFT, cls=ttk.Button, **kw):
+            def run():
+                command()
+                self.file_list.focus_set()
+            widget = cls(bar, text=text, compound=tk.LEFT, takefocus=False, style=style, command=run, **kw)
+            widget.pack(side=side, padx=2)
+            widget.icon_name = icon
+            widget.full_text = text
+            self.toolbar_buttons[key] = widget
+            ui.Tooltip(widget, tooltip)
+            return widget
+
+        def separator(side=tk.LEFT):
+            sep = ttk.Separator(bar, orient=tk.VERTICAL)
+            sep.pack(side=side, fill=tk.Y, padx=6, pady=2)
+            return sep
+
+        self.open_folder_button = button("open", "Open folder", "folder", self.show_in_file_browser,
+                                         "Show this folder in the file manager")
+        separator()
+        button("outtake", "Tag as outtake", "outtake", lambda: self.toggle_tag(self.TAG_OUTTAKE),
+               "Tag as outtake (1), moved to OUTTAKES – press again to untag")
+        button("delete", "Tag to delete", "delete", lambda: self.toggle_tag(self.TAG_DELETE),
+               "Tag to delete (2), moved to DELETE – press again to untag")
+        button("move", "Move tagged files", "move", self.move_files,
+               "Move all tagged files to their folders (OUTTAKES / DELETE), hash-verified",
+               style="Accent.TButton")
+        self.compare_separator = separator()
+        self.compare_var = tk.BooleanVar(value=False)
+        self.compare_button = button("compare", "Compare with library", "compare", self.toggle_compare,
+                                     lambda: self.compare_unavailable_reason() or "Compare with library (C)",
+                                     style="Toggle.TButton", cls=ttk.Checkbutton, variable=self.compare_var)
+        self.console_button = button("console", "Console", "console", self.toggle_console,
+                                     "Show console (F12)", side=tk.RIGHT)
+        button("shortcuts", "Shortcuts", "keyboard", self.show_shortcuts, "Keyboard shortcuts (? / F1)",
+               side=tk.RIGHT)
+        bar.bind("<Configure>", self._fit_toolbar)
+
+    TOOLBAR_SECONDARY = ("open", "shortcuts", "console")  # the first to lose their names
+
+    def _measure_toolbar(self):
+        """Widths of the toolbar with names, with names on the main buttons only, icons only."""
+        full, icon = {}, {}
+        for key, b in self.toolbar_buttons.items():
+            if not b.winfo_manager():  # the compare toggle without a library
+                continue
+            b.config(compound=tk.LEFT)
+            full[key] = b.winfo_reqwidth()
+            b.config(compound="image")
+            icon[key] = b.winfo_reqwidth()
+        extra = 2 * 4 * len(full) + 3 * 14 + 16 + 40   # button padding, separators, frame padding, margin
+        self._toolbar_widths = (
+            sum(full.values()) + extra,
+            sum(icon[k] if k in self.TOOLBAR_SECONDARY else full[k] for k in full) + extra)
+        self._fit_toolbar()
+
+    def _fit_toolbar(self, event=None):
+        """On narrow windows the buttons show only their icons (tooltips keep the names):
+        first the secondary ones, then all."""
+        if not getattr(self, "_toolbar_widths", None):
+            return
+        width = self.toolbar.winfo_width()
+        full, main_only = self._toolbar_widths
+        for key, b in self.toolbar_buttons.items():
+            named = width >= full or (width >= main_only and key not in self.TOOLBAR_SECONDARY)
+            b.config(compound=tk.LEFT if named else "image")
+
+    def _create_status_bar(self):
+        """One slim line: counters and folder, library state (#2), the last message."""
+        bar = self.status_bar = ttk.Frame(self.browser_frame, padding=(8, 2))
+        bar.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(self.browser_frame, orient=tk.HORIZONTAL).pack(side=tk.BOTTOM, fill=tk.X)
+        self.counts_label = ttk.Label(bar, anchor="w")
+        self.counts_label.pack(side=tk.LEFT)
+        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
+        self.status_label = ttk.Label(bar, anchor="w")
+        self.status_label.pack(side=tk.LEFT)
+        ui.Tooltip(self.status_label, self._library_details)
+        self.retry_button = ttk.Button(bar, text="Check again", style="Toolbutton", takefocus=False,
+                                       command=self.check_library)
+        self.retry_button.pack(side=tk.LEFT, padx=4)
+        ui.Tooltip(self.retry_button, "Test the library and the database again")
+        self.last_message_label = ttk.Label(bar, anchor="e", cursor="hand2")
+        self.last_message_label.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+        self.last_message_label.bind("<Button-1>", lambda e: self.show_console())
+        ui.Tooltip(self.last_message_label, "Click to open the console")
+
+    def _create_console(self):
+        """The log as a drawer: hidden until needed (F12, the Console button, a warning)."""
+        frame = self.console_frame = ttk.Frame(self.v_paned)
+        head = ttk.Frame(frame, padding=(8, 4))
+        head.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(head, text="Console").pack(side=tk.LEFT)
+        ttk.Button(head, text="✕", width=3, style="Toolbutton", takefocus=False,
+                   command=self.hide_console).pack(side=tk.RIGHT)
+        ttk.Button(head, text="Copy", style="Toolbutton", takefocus=False,
+                   command=self.copy_console).pack(side=tk.RIGHT)
+        ttk.Button(head, text="Clear", style="Toolbutton", takefocus=False,
+                   command=self.clear_console).pack(side=tk.RIGHT)
+        body = ttk.Frame(frame)
+        body.pack(fill=tk.BOTH, expand=True)
+        console_scroll = ttk.Scrollbar(body)
+        console_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.console = tk.Text(body, height=8, wrap=tk.WORD, state=tk.DISABLED, takefocus=0,
+                               bg=ui.CONSOLE["bg"], fg=ui.CONSOLE["fg"], bd=0, padx=8, pady=4,
+                               highlightthickness=0, font="TkFixedFont", yscrollcommand=console_scroll.set)
+        self.console.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        console_scroll.config(command=self.console.yview)
+        for tag in ("warning", "error", "time"):
+            self.console.tag_configure(tag, foreground=ui.CONSOLE[tag])
 
     # ---------- workspace screen ----------
 
     def _setup_workspace_screen(self):
-        self.workspace_screen = tk.Frame(self.root, padx=30, pady=20)
-        tk.Label(self.workspace_screen, text="Choose a workspace",
-                 font=("TkDefaultFont", 14, "bold"), anchor="w").pack(fill=tk.X)
-        tk.Label(self.workspace_screen, anchor="w", fg="gray30",
-                 text="Double-click or press Enter to open.   ✔ folder exists   ✘ folder not found"
-                 ).pack(fill=tk.X, pady=(0, 8))
+        self.workspace_screen = ttk.Frame(self.root, padding=(32, 24))
+        ttk.Label(self.workspace_screen, text="Choose a workspace", font="AppTitleFont",
+                  anchor="w").pack(fill=tk.X)
+        self.ws_hint = ttk.Label(self.workspace_screen, anchor="w",
+                                 text="Double-click or press Enter to open.   ✔ folder exists   ✘ folder not found")
+        self.ws_hint.pack(fill=tk.X, pady=(4, 12))
 
-        buttons = tk.Frame(self.workspace_screen)
-        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        self.ws_open_button = tk.Button(buttons, text="Open", width=10, command=self.open_selected_workspace)
+        buttons = ttk.Frame(self.workspace_screen)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
+        self.ws_open_button = ttk.Button(buttons, text="Open", width=10, style="Accent.TButton",
+                                         command=self.open_selected_workspace)
         self.ws_open_button.pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Add folder…", command=self.open_folder).pack(side=tk.LEFT)
-        self.ws_remove_button = tk.Button(buttons, text="Remove from list", command=self.remove_selected_workspace)
+        ttk.Button(buttons, text="Add folder…", command=self.open_folder).pack(side=tk.LEFT)
+        self.ws_remove_button = ttk.Button(buttons, text="Remove from list", command=self.remove_selected_workspace)
         self.ws_remove_button.pack(side=tk.LEFT, padx=8)
 
-        list_frame = tk.Frame(self.workspace_screen)
+        list_frame = ttk.Frame(self.workspace_screen)
         list_frame.pack(fill=tk.BOTH, expand=True)
-        self.ws_listbox = tk.Listbox(list_frame, font=("TkDefaultFont", 11), activestyle="none",
-                                     exportselection=False)
-        ws_scroll = tk.Scrollbar(list_frame, command=self.ws_listbox.yview)
+        self.ws_listbox = tk.Listbox(list_frame, activestyle="none", exportselection=False, bd=0,
+                                     highlightthickness=1, relief=tk.FLAT)
+        ws_scroll = ttk.Scrollbar(list_frame, command=self.ws_listbox.yview)
         ws_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.ws_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.ws_listbox.config(yscrollcommand=ws_scroll.set)
@@ -731,11 +896,12 @@ class ImageBrowserApp:
         self.ws_listbox.delete(0, tk.END)
         if not self.workspaces.folders:
             self.ws_listbox.insert(tk.END, "  No workspaces yet – click “Add folder…” to choose one.")
-            self.ws_listbox.itemconfig(0, fg="gray50", selectbackground="white", selectforeground="gray50")
+            self.ws_listbox.itemconfig(0, fg=self.colors["muted"], selectbackground=self.colors["list_bg"],
+                                       selectforeground=self.colors["muted"])
         for i, folder in enumerate(self.workspaces.folders):
             exists = os.path.isdir(folder)
             self.ws_listbox.insert(tk.END, f"  {'✔' if exists else '✘'}  {folder}")
-            self.ws_listbox.itemconfig(i, fg="dark green" if exists else "firebrick")
+            self.ws_listbox.itemconfig(i, fg=self.colors["ok"] if exists else self.colors["error"])
         if self.workspaces.folders:
             select = min(select, len(self.workspaces.folders) - 1)
             self.ws_listbox.selection_set(select)
@@ -782,6 +948,8 @@ class ImageBrowserApp:
         self.workspaces.touch(folder_path)
         self.workspace_screen.pack_forget()
         self.browser_frame.pack(fill=tk.BOTH, expand=True)
+        if self.search_var.get():
+            self.search_var.set("")  # (filters the old list once, before everything is reset)
         self.show_placeholder()
         self.last_idx = -1
         self.current_folder = folder_path
@@ -828,7 +996,7 @@ class ImageBrowserApp:
             return
         files.sort(key=str.casefold)
         if not files:
-            self.log("No supported image or video files found.", "warning")
+            self.log("No supported image or video files found.", "warning", popup=False)
             return
         self.all_files = files
         if self.matches:  # e.g. after moving files: the others keep their result
@@ -837,11 +1005,15 @@ class ImageBrowserApp:
 
     def _visible_files(self) -> List[str]:
         mode = self.filter_var.get() if self.statuses else "all"
+        files = self.all_files
         if mode == "dup":
-            return [f for f in self.all_files if self.statuses.get(f) == fileops.DUP]
-        if mode == "new":  # a partly known unit still holds something new
-            return [f for f in self.all_files if self.statuses.get(f) != fileops.DUP]
-        return list(self.all_files)
+            files = [f for f in files if self.statuses.get(f) == fileops.DUP]
+        elif mode == "new":  # a partly known unit still holds something new
+            files = [f for f in files if self.statuses.get(f) != fileops.DUP]
+        needle = self.search_var.get().strip().casefold()
+        if needle:
+            files = [f for f in files if needle in f.casefold()]
+        return list(files)
 
     def _show_rows(self):
         self.filenames = self._visible_files()
@@ -849,14 +1021,31 @@ class ImageBrowserApp:
         for i, file in enumerate(self.filenames):
             self._render_row(i, file)
         self._update_filter_buttons()
+        self._update_counts()
 
     def _update_filter_buttons(self):
-        state = tk.NORMAL if self.statuses else tk.DISABLED
-        for button in self.filter_buttons:
-            button.config(state=state)
+        if self.statuses:
+            self.filter_box.config(state="readonly")
+        else:
+            self.filter_box.config(state="disabled")
+            self.filter_label_var.set(dict(self.FILTERS)["all"])
 
-    def apply_filter(self):
-        """Show All / New / Duplicates; the selected file stays selected if it is still shown."""
+    def _update_counts(self):
+        """Status bar: folder, number of files (shown of all), tagged files."""
+        if not self.current_folder:
+            self.counts_label.config(text="")
+            return
+        total, shown = len(self.all_files), len(self.filenames)
+        files = f"{shown} of {total} files" if shown != total else f"{total} files"
+        outtakes = len(fileops.tagged_files(self.tags, self.TAG_OUTTAKE))
+        deletes = len(fileops.tagged_files(self.tags, self.TAG_DELETE))
+        name = os.path.basename(self.current_folder) or self.current_folder
+        self.counts_label.config(text=f"{name}   ·   {files}   ·   {outtakes} outtakes   ·   {deletes} to delete")
+
+    def apply_filter(self, keep_focus: bool = False):
+        """Show All / New / Duplicates and the name search; the selected file stays
+        selected if it is still shown. keep_focus: leave the keyboard focus where it is
+        (typing in the search field)."""
         idx = self.file_list.selected_index()
         keep = self.filenames[idx] if 0 <= idx < len(self.filenames) else None
         self._show_rows()
@@ -870,21 +1059,23 @@ class ImageBrowserApp:
             self.on_image_select(None)
         else:
             self.last_idx = -1
-            self.show_placeholder("No files match this filter.")
-        self.file_list.focus_set()
+            self.show_placeholder("No files match this filter." if self.all_files else self.EMPTY_HINT)
+        if not keep_focus:
+            self.file_list.focus_set()
 
-    def _icon_prefixes(self) -> Dict[str, str]:
-        """Icon + padding per tag ("" key = no tag), all the same pixel width,
-        so the file names line up. Tagged rows are bold, so their padding is
-        measured in the bold font."""
-        if not hasattr(self, "_prefixes"):
-            normal, bold = self.file_list.font, self.file_list.bold_font
-            column = max(f.measure(icon) for icon in self.TAG_ICONS.values() for f in (normal, bold))
-            column += normal.measure(" ")
-            self._prefixes = {tag: icon + self._padding(bold, column - bold.measure(icon))
-                              for tag, icon in self.TAG_ICONS.items()}
-            self._prefixes[""] = self._padding(normal, column)
-        return self._prefixes
+    def _chip(self, tag: str) -> ImageTk.PhotoImage:
+        """Row image: a coloured chip for a move tag ("" = transparent, same width,
+        so the file names line up)."""
+        if not self._chips:
+            height = self.file_list.row_height - 4
+            labels = list(self.TAG_LABELS.values())
+            width = ui.chip_width(labels, height)
+            self._chips[""] = ui.photo(ui.blank(width + 6, height), self.root)
+            for t, label in self.TAG_LABELS.items():
+                img = ui.blank(width + 6, height)
+                img.paste(ui.tag_chip(label, ui.CHIP_COLORS[t], height, width), (0, 0))
+                self._chips[t] = ui.photo(img, self.root)
+        return self._chips.get(tag, self._chips[""])
 
     @staticmethod
     def _padding(font: tkfont.Font, pixels: int) -> str:
@@ -898,12 +1089,14 @@ class ImageBrowserApp:
         return pad
 
     def get_display_name(self, filename: str) -> str:
+        """Row text: library marker, name, tags without a chip in brackets."""
         file_tags = self.tags.get(filename, [])
-        prefixes = self._icon_prefixes()
-        icon_tag = next((t for t in file_tags if t in prefixes), "")
-        other = [t for t in file_tags if t not in self.TAG_ICONS]  # tags without an icon
+        other = [t for t in file_tags if t not in self.TAG_LABELS]
         suffix = f" [{', '.join(other)}]" if other else ""
-        return prefixes[icon_tag] + self._dup_prefix(filename, bool(file_tags)) + filename + suffix
+        return self._dup_prefix(filename, bool(file_tags)) + filename + suffix
+
+    def _chip_tag(self, filename: str) -> str:
+        return next((t for t in self.tags.get(filename, []) if t in self.TAG_LABELS), "")
 
     def _dup_prefix(self, filename: str, bold: bool) -> str:
         """Library marker column ("=" in library, "≈" partly), only while the check is on."""
@@ -918,13 +1111,14 @@ class ImageBrowserApp:
         return marker + self._padding(font, self._dup_column - font.measure(marker))
 
     def _render_row(self, index: int, filename: str):
-        """Show a file's icon, name and style (bold + colour when tagged, tinted when in library)."""
+        """Show a file's chip, name and style (bold + colour when tagged, tinted when in library)."""
         file_tags = self.tags.get(filename, [])
-        row_tags = (["tagged"] if file_tags else []) + [t for t in file_tags if t in self.TAG_COLORS]
+        row_tags = (["tagged"] if file_tags else []) + [t for t in file_tags if t in self.TAG_LABELS]
         status = self.statuses.get(filename)
-        if status in self.DUP_COLORS:
+        if status in self.DUP_MARKERS:
             row_tags.append(status)
-        self.file_list.set_row(index, self.get_display_name(filename), row_tags)
+        self.file_list.set_row(index, self.get_display_name(filename), row_tags,
+                               self._chip(self._chip_tag(filename)))
 
     def toggle_tag(self, tag: str):
         original_idx = self.file_list.selected_index()
@@ -942,6 +1136,7 @@ class ImageBrowserApp:
         for i, fname in enumerate(self.filenames):
             if fname in group:
                 self._render_row(i, fname)
+        self._update_counts()
         return "break"
 
     def on_image_select(self, event):
@@ -991,7 +1186,8 @@ class ImageBrowserApp:
 
     # ---------- preview area ----------
 
-    def show_placeholder(self, text: str = "Select an image or video to preview"):
+    def show_placeholder(self, text: str = ""):
+        text = text or self.EMPTY_HINT
         self._hide_video()
         self._hide_compare()
         self.preview_label.config(image='', text=text)
@@ -1018,7 +1214,7 @@ class ImageBrowserApp:
             return "break"
         filename = self.filenames[idx]
         if fileops.is_raw(filename) or filename.lower().endswith(self.VIDEO_EXTENSIONS):
-            self.log("Rotating works for images only.", "warning")
+            self.log("Rotating works for images only.", "warning", popup=False)
             return "break"
         fileops.rotate(self.rotations, filename, degrees)
         try:
@@ -1209,7 +1405,8 @@ class ImageBrowserApp:
     def toggle_compare(self, event=None):
         reason = self.compare_unavailable_reason()
         if not self.compare_on and reason:
-            self.log(f"Compare mode is not available: {reason}.", "warning")
+            self.log(f"Compare mode is not available: {reason}.", "warning", popup=False)
+            self._update_library_ui()  # the toggle button flipped itself back
             return "break"
         self.compare_on = not self.compare_on
         self._update_library_ui()
@@ -1271,9 +1468,10 @@ class ImageBrowserApp:
         if self.lib_settings.configured:
             if state.library is False:
                 self.log(f"Library not reachable: {self.lib_settings.path} – compare mode is unavailable.",
-                         "warning")
+                         "warning", popup=False)
             if not state.database:
-                self.log(f"Database not reachable: {state.db_message} – duplicate check is off.", "warning")
+                self.log(f"Database not reachable: {state.db_message} – duplicate check is off.", "warning",
+                         popup=False)
         if self.compare_on and not state.library:
             self._library_lost()
         if self.lib_settings.configured and state.database:
@@ -1404,33 +1602,56 @@ class ImageBrowserApp:
         """Status bar, compare toggle, filter buttons and the settings dialog."""
         s, st = self.lib_settings, self.lib_state
         if not s.configured:
-            parts = ["Library: not set (Settings → Library…)", "Duplicate check: off"]
+            parts = ["No library set"]
+        elif self.lib_checking and (st.library is None or not st.database):
+            parts = ["Library: checking…"]
         else:
-            if self.lib_checking and st.library is None:
-                lib = "checking…"
+            parts = [] if st.library else ["Library not reachable"]
+            if not st.database:
+                parts.append("database not reachable, duplicate check off")
+            elif self.dup_checking:
+                parts.append("checking for duplicates…")
             else:
-                lib = "reachable" if st.library else "not reachable"
-            if self.lib_checking and not st.database:
-                db = "checking…"
-            elif st.database:
-                db = f"connected ({st.count} files indexed)"
-            else:
-                db = "not reachable"
-            dup = "running…" if self.dup_checking else "on" if st.database else "off"
-            parts = [f"Library: {lib}", f"Database: {db}", f"Duplicate check: {dup}"]
+                parts.append(f"{st.count:,} files in library index".replace(",", " "))
+            parts[0] = parts[0][0].upper() + parts[0][1:]
         if self.scan_text:
             parts.append(self.scan_text)
         problem = s.configured and not self.lib_checking and not (st.library and st.database)
-        self.status_label.config(text="   |   ".join(parts), fg="firebrick" if problem else "black")
+        self.status_label.config(text="  ·  ".join(parts),
+                                 foreground=self.colors["error"] if problem else self.colors["muted"])
+        if problem and not self.retry_button.winfo_manager():
+            self.retry_button.pack(side=tk.LEFT, padx=4, after=self.status_label)
+        elif not problem:
+            self.retry_button.pack_forget()
 
+        # the compare toggle exists only with a library; greyed out while it cannot be used
+        if s.configured and not self.compare_button.winfo_manager():
+            self.compare_separator.pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2,
+                                        after=self.toolbar_buttons["move"])
+            self.compare_button.pack(side=tk.LEFT, padx=2, after=self.compare_separator)
+            self._measure_toolbar()
+        elif not s.configured and self.compare_button.winfo_manager():
+            self.compare_button.pack_forget()
+            self.compare_separator.pack_forget()
+            self._measure_toolbar()
         reason = self.compare_unavailable_reason()
-        self.compare_button.config(text=f"Compare: {'ON' if self.compare_on else 'OFF'} (C)",
-                                   state=tk.DISABLED if reason and not self.compare_on else tk.NORMAL,
-                                   relief=tk.SUNKEN if self.compare_on else tk.RAISED)
-        self.compare_reason.config(text=reason if not self.compare_on else "")
+        self.compare_button.state(["disabled"] if reason and not self.compare_on else ["!disabled"])
+        self.compare_var.set(self.compare_on)
         self._update_filter_buttons()
         if self.library_dialog is not None:
             self.library_dialog.refresh()
+
+    def _library_details(self) -> str:
+        """Tooltip of the library status: what is connected where."""
+        s, st = self.lib_settings, self.lib_state
+        if not s.configured:
+            return "No library folder set: Settings → Library…"
+        lib = "reachable" if st.library else "checking…" if self.lib_checking else "not reachable"
+        db = (f"connected, {st.count} files indexed" if st.database
+              else "checking…" if self.lib_checking else f"not reachable {st.db_message}".strip())
+        dup = "running…" if self.dup_checking else "on" if self.statuses else "off"
+        return (f"Library: {s.path} ({lib})\nDatabase: {s.database_label()} ({db})\n"
+                f"Duplicate check: {dup}")
 
     def open_library_settings(self):
         if self.library_dialog is not None and self.library_dialog.winfo_exists():
@@ -1441,7 +1662,7 @@ class ImageBrowserApp:
     def next_duplicate(self, event=None):
         """Jump to the next file that is (partly) in the library, wrapping around."""
         if not self.statuses:
-            self.log("Duplicate check is off: no library flags to jump to.", "warning")
+            self.log("Duplicate check is off: no library flags to jump to.", "warning", popup=False)
             return "break"
         count = len(self.filenames)
         start = self.file_list.selected_index()
@@ -1460,10 +1681,10 @@ class ImageBrowserApp:
         """Tag every file already in the library as delete; Move files then moves them
         (hash-verified, never overwriting). Nothing is deleted here."""
         if not self.current_folder:
-            self.log("Please open a folder first.", "warning")
+            self.log("Please open a folder first.", "warning", popup=False)
             return
         if not self.statuses:
-            self.log("Duplicate check is off: nothing to tag.", "warning")
+            self.log("Duplicate check is off: nothing to tag.", "warning", popup=False)
             return
         dups = [f for f in self.all_files if self.statuses.get(f) == fileops.DUP]
         partial = [f for f in self.all_files if self.statuses.get(f) == fileops.PARTIAL]
@@ -1667,15 +1888,281 @@ class ImageBrowserApp:
             self.play_button.config(text="Play" if lead.pause else "Pause")
         self.root.after(200, self._poll_video)
 
-    def log(self, message: str, level: str = "info"):
-        """Append a line to the console panel (level: info, warning, error)."""
+    def log(self, message: str, level: str = "info", popup: bool = True):
+        """Write a message to the console, the status bar and the log file (level: info,
+        warning, error). Warnings and errors open the console, unless popup is False
+        (expected situations, e.g. the library is away): then the Console button counts them."""
+        message = message.rstrip()
         self.console.config(state=tk.NORMAL)
         self.console.insert(tk.END, time.strftime("%H:%M:%S "), "time")
-        self.console.insert(tk.END, message.rstrip() + "\n", level)
+        self.console.insert(tk.END, message + "\n", level)
         self.console.config(state=tk.DISABLED)
         self.console.see(tk.END)
+        line = " ".join(message.split())
+        self.last_message_label.config(text=line if len(line) <= 140 else line[:139] + "…",
+                                       foreground=self._level_color(level))
+        self._write_log_file(level, message)
+        if level in ("warning", "error") and not self.console_visible:
+            if popup:
+                self.show_console()
+            else:
+                self.unread += 1
+                self._update_console_button()
+
+    def _level_color(self, level: str) -> str:
+        return self.colors.get(level, self.colors["muted"]) if level != "info" else self.colors["muted"]
+
+    def _log_path(self) -> str:
+        return os.path.join(config_dir(), self.LOG_FILENAME)
+
+    def _write_log_file(self, level: str, message: str):
+        try:
+            os.makedirs(config_dir(), exist_ok=True)
+            with open(self._log_path(), "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {level.upper():7} {message}\n")
+        except OSError:
+            pass  # the log file is a convenience, never a reason to fail
+
+    def _trim_log_file(self):
+        """Keep the log file small: drop the older half when it grew too big."""
+        try:
+            if os.path.getsize(self._log_path()) > self.LOG_MAX_BYTES:
+                with open(self._log_path(), "rb") as f:
+                    f.seek(-self.LOG_MAX_BYTES // 2, os.SEEK_END)
+                    tail = f.read()
+                with open(self._log_path(), "wb") as f:
+                    f.write(tail[tail.find(b"\n") + 1:])
+        except OSError:
+            pass
+
+    # ---------- console drawer ----------
+
+    def show_console(self):
+        if not self.console_visible:
+            self.console_visible = True
+            self.v_paned.add(self.console_frame, weight=0)
+            self.root.after_idle(self._size_console)
+        self.unread = 0
+        self._update_console_button()
+
+    def _size_console(self):
+        if not self.console_visible:
+            return
+        self.root.update_idletasks()
+        total = self.v_paned.winfo_height()
+        if total <= 1:
+            return
+        default = tkfont.nametofont("TkFixedFont").metrics("linespace") * 8 + 40
+        height = self.ui_state.console_height or default
+        height = max(80, min(height, total - 150))
+        try:
+            self.v_paned.sashpos(0, total - height)
+        except tk.TclError:
+            pass
+
+    def hide_console(self):
+        if self.console_visible:
+            self.ui_state.console_height = self._console_height() or self.ui_state.console_height
+            self.v_paned.forget(self.console_frame)
+            self.console_visible = False
+            self.file_list.focus_set()
+        self._update_console_button()
+
+    def _console_height(self) -> int:
+        try:
+            return max(self.v_paned.winfo_height() - self.v_paned.sashpos(0), 0)
+        except tk.TclError:
+            return 0
+
+    def toggle_console(self):
+        if self.console_visible:
+            self.hide_console()
+        else:
+            self.show_console()
+
+    def _update_console_button(self):
+        button = self.console_button
+        button.full_text = f"Console ({self.unread})" if self.unread else "Console"
+        button.config(text=button.full_text)
+
+    def clear_console(self):
+        self.console.config(state=tk.NORMAL)
+        self.console.delete("1.0", tk.END)
+        self.console.config(state=tk.DISABLED)
+        self.last_message_label.config(text="")
+
+    def copy_console(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.console.get("1.0", "end-1c"))
+
+    # ---------- shortcuts ----------
+
+    SHORTCUTS = (
+        ("Culling", (("1", "Tag as outtake (again: untag)"), ("2", "Tag to delete (again: untag)"),
+                     ("r  /  Shift+R", "Rotate the view right / left (the file is not changed)"))),
+        ("Moving around", (("↑  /  ↓", "Previous / next file"), ("Home  /  End", "First / last file"),
+                           ("D", "Next file already in the library"),
+                           ("Ctrl+F", "Search file names (Esc clears, Enter returns to the list)"))),
+        ("Videos", (("Space", "Play / pause"), ("←  /  →", f"Back / forward {SEEK_STEP_SECONDS} seconds"))),
+        ("Library", (("C", "Compare with library (side by side)"),)),
+        ("Window", (("?  /  F1", "This list"), ("F12", "Show / hide the console"))),
+    )
+
+    def show_shortcuts(self):
+        """Help → Keyboard shortcuts: every key on one page."""
+        if getattr(self, "shortcuts_dialog", None) is not None and self.shortcuts_dialog.winfo_exists():
+            self.shortcuts_dialog.lift()
+            return "break"
+        dialog = self.shortcuts_dialog = tk.Toplevel(self.root)
+        dialog.title("Keyboard shortcuts")
+        dialog.transient(self.root)
+        body = ttk.Frame(dialog, padding=(20, 16))
+        body.pack(fill=tk.BOTH, expand=True)
+        row = 0
+        for group, keys in self.SHORTCUTS:
+            ttk.Label(body, text=group, font=self.bold_font).grid(row=row, column=0, columnspan=2, sticky="w",
+                                                                pady=(10 if row else 0, 2))
+            row += 1
+            for key, text in keys:
+                ttk.Label(body, text=key, font="TkFixedFont").grid(row=row, column=0, sticky="w", padx=(12, 16))
+                ttk.Label(body, text=text).grid(row=row, column=1, sticky="w")
+                row += 1
+        ttk.Label(body, text="The keys work while the file list has the focus (it keeps it after "
+                             "clicking a toolbar button).", foreground=self.colors["muted"],
+                  wraplength=self.bold_font.measure("0") * 50).grid(row=row, column=0, columnspan=2,
+                                                                     sticky="w", pady=(14, 0))
+        close = ttk.Button(body, text="Close", style="Accent.TButton", command=self._close_shortcuts)
+        close.grid(row=row + 1, column=1, sticky="e", pady=(12, 0))
+        for key in ("<Escape>", "<Return>", "<F1>", "<question>"):
+            dialog.bind(key, lambda e: self._close_shortcuts())
+        dialog.protocol("WM_DELETE_WINDOW", self._close_shortcuts)
+        close.focus_set()
+        return "break"
+
+    def _close_shortcuts(self):
+        if getattr(self, "shortcuts_dialog", None) is not None:
+            self.shortcuts_dialog.destroy()
+            self.shortcuts_dialog = None
+        self.root.after_idle(self.file_list.focus_set)
+        return "break"
+
+    # ---------- theme and window state ----------
+
+    def _create_fonts(self):
+        base = tkfont.nametofont("TkDefaultFont").configure()
+        self.bold_font = tkfont.Font(root=self.root, **{**base, "weight": "bold"})
+        size = base["size"]
+        self._named_fonts = []  # a named font is deleted with its last Python reference
+        for name, factor, weight in (("AppTitleFont", 1.6, "bold"), ("AppCaptionFont", 0.85, "normal")):
+            options = {**base, "size": round(size * factor) or size, "weight": weight}
+            if name in tkfont.names(self.root):  # a second app on the same Tk
+                font = tkfont.nametofont(name)
+                font.configure(**options)
+            else:
+                font = tkfont.Font(root=self.root, name=name, **options)
+            self._named_fonts.append(font)
+
+    def set_theme(self, choice: str):
+        """Settings → Theme: light, dark or the system's (remembered)."""
+        self.ui_state.theme = choice
+        self.theme_var.set(choice)
+        self.theme = ui.resolve_theme(choice)
+        self.themed = ui.apply_theme(self.root, self.theme)
+        self.colors = ui.palette(self.theme)
+        self._apply_colors()
+        self._save_ui_state()
+
+    def _apply_colors(self):
+        """Colours that ttk's theme does not cover: menu bar, list tags, icons, labels."""
+        c = self.colors
+        self.file_list.apply_style()
+        style = ttk.Style(self.root)
+        bg = style.lookup("TFrame", "background") or c["menu_bg"]
+        self.menu_bar.config(bg=bg)
+        for button in self.menu_buttons:
+            button.config(bg=bg, fg=c["fg"], activebackground=c["menu_active"], activeforeground=c["fg"])
+        for menu in self.menus.values():
+            menu.config(bg=c["menu_bg"], fg=c["fg"], activebackground=c["menu_active"],
+                        activeforeground=c["fg"], selectcolor=c["fg"])
+        self.ws_listbox.config(bg=c["list_bg"], fg=c["fg"], highlightbackground=c["menu_active"],
+                               highlightcolor=c["menu_active"])
+        self.file_list.tag_configure(self.TAG_OUTTAKE, foreground=c["outtakes"])
+        self.file_list.tag_configure(self.TAG_DELETE, foreground=c["delete"])
+        self.file_list.tag_configure(fileops.DUP, background=c["dup"])
+        self.file_list.tag_configure(fileops.PARTIAL, background=c["partial"])
+        # toolbar icons in the text colour, about as tall as a line of text
+        size = max(16, int(tkfont.nametofont("TkDefaultFont").metrics("linespace") * 0.8))
+        for key, button in self.toolbar_buttons.items():
+            self._icons[key] = ui.photo(ui.icon(button.icon_name, c["fg"], size), self.root)
+            button.config(image=self._icons[key])
+        self._measure_toolbar()
+        self.last_message_label.config(foreground=c["muted"])
+        if self.workspace_screen.winfo_manager():
+            self._refresh_workspace_list()
+        self._update_library_ui()
+
+    def _restore_geometry(self):
+        """Window size and position of the last session, adjusted to this screen."""
+        root = self.root
+        root.minsize(*self.MIN_SIZE)
+        screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
+        geometry = ui.fit_geometry(self.ui_state.geometry, screen_w, screen_h, *self.MIN_SIZE)
+        if not geometry:
+            win_w, win_h = int(screen_w * 0.75), int(screen_h * 0.75)
+            geometry = f"{win_w}x{win_h}+{(screen_w - win_w) // 2}+{(screen_h - win_h) // 2}"
+        root.geometry(geometry)
+        if self.ui_state.zoomed:
+            self._set_zoomed(True)
+        self._panes_restored = False
+
+    def _set_zoomed(self, zoomed: bool):
+        try:
+            if sys.platform.startswith("linux"):
+                self.root.attributes("-zoomed", zoomed)
+            else:
+                self.root.state("zoomed" if zoomed else "normal")
+        except tk.TclError:
+            pass
+
+    def _is_zoomed(self) -> bool:
+        try:
+            if sys.platform.startswith("linux"):
+                return bool(int(self.root.attributes("-zoomed")))
+            return self.root.state() == "zoomed"
+        except (tk.TclError, ValueError):
+            return False
+
+    def _restore_panes(self, event=None):
+        """The file list width of the last session, once the panes have their real size."""
+        total = self.paned_window.winfo_width()
+        if self._panes_restored or not self.ui_state.list_width or total <= 1:
+            return
+        self._panes_restored = True
+        width = min(self.ui_state.list_width, max(total - 300, 150))
+        try:
+            self.paned_window.sashpos(0, width)
+        except tk.TclError:
+            pass
+
+    def _save_ui_state(self):
+        state = self.ui_state
+        state.zoomed = self._is_zoomed()
+        if not state.zoomed:
+            state.geometry = self.root.geometry()
+        if self.browser_frame.winfo_manager():
+            try:
+                state.list_width = self.paned_window.sashpos(0) or state.list_width
+            except tk.TclError:
+                pass
+        if self.console_visible:
+            state.console_height = self._console_height() or state.console_height
+        try:
+            state.save(config_dir())
+        except OSError:
+            pass
 
     def quit(self):
+        self._save_ui_state()
         if self.scan_cancel is not None:
             self.scan_cancel.set()  # progress up to the last batch is already saved
         for player in [self.player, *self.compare_players.values()]:
@@ -1688,7 +2175,7 @@ class ImageBrowserApp:
 
     def show_in_file_browser(self):
         if not self.current_folder:
-            self.log("Please open a folder first.", "warning")
+            self.log("Please open a folder first.", "warning", popup=False)
             return
         try:
             fileops.open_in_file_browser(self.current_folder)
@@ -1722,7 +2209,7 @@ class ImageBrowserApp:
 
     def _move_tagged_files(self, action: str, tag_list: List[str]):
         if not self.current_folder:
-            self.log("Please open a folder first.", "warning")
+            self.log("Please open a folder first.", "warning", popup=False)
             return
 
         pending = [t for t in tag_list if fileops.tagged_files(self.tags, t)]
@@ -1759,7 +2246,7 @@ class ImageBrowserApp:
 
     def move_all_nef_to_raw_dir(self):
         if not self.current_folder:
-            self.log("Please open a folder first.", "warning")
+            self.log("Please open a folder first.", "warning", popup=False)
             return
 
         try:
@@ -1795,7 +2282,7 @@ class ImageBrowserApp:
 
     def remove_all_tags(self):
         if not self.current_folder:
-            self.log("Please open a folder first.", "warning")
+            self.log("Please open a folder first.", "warning", popup=False)
             return
 
         if not self.tags:

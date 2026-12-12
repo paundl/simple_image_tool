@@ -1,20 +1,24 @@
 # AI generated image tool
 
+![The main window: toolbar, file list with tag chips, preview and status bar](docs/screenshot.png)
+
 ## current feature set
 * workspaces
   * on start a list of remembered workspace folders is shown (✔ exists / ✘ not found)
   * open with double-click or Enter, add with "Add folder…", forget with "Remove from list" (the folder itself is not touched)
   * back to the list via File -> Workspaces…
   * stored in `~/.config/simple_image_tool/workspaces.json` (`%APPDATA%` on Windows), next to `library.json`
-    (library settings) and `index.db` (the local library index)
+    (library settings), `index.db` (the local library index), `ui.json` (window size and position, list width,
+    console height, theme) and `console.log` (the messages of the console, kept small)
 * select outtakes and move to OUTTAKES folder
-  * select a folder with images (File -> Open Folder…), "Open folder" in the menu bar shows it in the file browser
-  * Navigate images with arrow keys
-  * Tag outtake images with key [1], images to delete with key [2] (press again to untag)
+  * select a folder with images (File -> Open Folder…), "Open folder" in the toolbar shows it in the file browser
+  * Navigate images with arrow keys, [Home]/[End]; search file names with the field above the list ([Ctrl+F])
+  * Tag outtake images with key [1], images to delete with key [2] (press again to untag); tagged files get a
+    coloured chip ("outtake" / "delete") in the list
   * a JPG and its RAW (same name) are tagged together; a file has either tag, not both
-  * Actions -> Move files (outtakes and delete): outtakes go to folder OUTTAKES, delete-tagged files to folder DELETE
+  * "Move tagged files" (toolbar or Actions): outtakes go to folder OUTTAKES, delete-tagged files to folder DELETE
     (nothing is actually deleted, empty DELETE yourself)
-  * Actions -> Move to OUTTAKES moves only the outtakes
+  * Actions -> Move outtakes only
   * Hash check for moved files before deleting the originals
   * a file already in the target folder is never overwritten; it is skipped and stays tagged
 * videos (mp4, mov, mkv, avi, webm, mts, ...) are listed next to images
@@ -29,16 +33,30 @@
   * after opening a workspace its files are compared with the index (size first, then hash):
     `=` already in the library, `≈` partly (e.g. the JPG is, its RAW is not), no mark = new.
     A JPG and its RAW count as one unit. Only identical files count, similar images do not
-  * filter the list with Show: All / New / Duplicates, jump to the next duplicate with [d]
-  * compare mode ([c] or the "Compare" button, off at every start): shows the workspace file and its library copy
+  * filter the list with All / New / Duplicates (next to the search field), jump to the next duplicate with [d]
+  * compare mode ([c] or "Compare with library" in the toolbar, off at every start; the button is only there when a
+    library is set and greyed out while it cannot be reached): shows the workspace file and its library copy
     side by side. Library files are only read in compare mode, one at a time in the background, with a small cache
   * Actions -> Tag duplicates as delete, then Move files: duplicates go to DELETE (hash-verified, nothing is deleted)
   * all of this is optional: without the database (e.g. away from home) the duplicate check is off, without the
-    library share compare mode is off, and everything else works as before. The status bar shows the state;
-    "Check again" reconnects without a restart
+    library share compare mode is off, and everything else works as before. The status bar shows the state
+    (hover it for details); "Check again" reconnects without a restart
+* interface
+  * toolbar with the main actions (icon, name, tooltip with the key); on a narrow window the buttons show only
+    their icons. Clicking a button leaves the keyboard focus on the file list, so the keys keep working
+  * status bar: folder, number of files, outtakes and files to delete, library state and the last message
+    (click it to open the console)
+  * console (F12, the Console button or Help -> Console): hidden until needed, opens by itself on errors;
+    expected warnings (e.g. the library is not reachable away from home) only count on the Console button.
+    Clear and Copy buttons; everything is also written to `console.log`
+  * keyboard shortcuts: [?] or [F1] (Help -> Keyboard shortcuts)
+  * Settings -> Theme: light, dark or the system's choice (default); the preview always sits on a dark background
+  * window size and position, list width and console height are remembered
+
+![Compare mode in the dark theme](docs/screenshot-dark-compare.png)
 
 ## requirements
-* `pip install pillow mpv`
+* `pip install pillow mpv sv-ttk` (sv-ttk gives the modern look; without it the app uses the plain Tk theme)
 * video playback needs libmpv on the system (e.g. `sudo apt install libmpv2`); without it images still work
 * a PostgreSQL index server needs `pip install "psycopg[binary]"` (included in the executables)
 
@@ -82,5 +100,3 @@ user `imagetool` and the password, and click "Test connection". The tool creates
   * `pip install -r requirements.txt`
   * `pyinstaller --noconfirm --clean simple_image_tool.spec` -> `dist/simple_image_tool` (`.exe` on Windows)
   * Linux: libmpv from the system is bundled; Windows: put `libmpv-2.dll` next to the spec to get video playback
-
-<img width="2004" height="1304" alt="image" src="https://github.com/user-attachments/assets/c9495ec2-625f-413c-bd39-e9af500d430d" />

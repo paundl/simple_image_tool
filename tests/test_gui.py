@@ -10,13 +10,13 @@ import subprocess
 import sys
 import time
 import tkinter as tk
-import tkinter.font as tkfont
 
 import pytest
 from PIL import Image
 
 import library
 import main
+import ui
 from fileops import DUP, NEW, PARTIAL, TAG_DELETE, TAG_OUTTAKE
 
 # Same as main.py's __main__: the ibus XIM bridge can crash Tk on startup.
@@ -74,11 +74,11 @@ def selected(app):
 
 
 def shown(app, filename, tag=""):
-    """The list entry for a file: icon column (blank without tag) + name."""
-    icon = app.TAG_ICONS.get(tag, "")
-    entry = app.file_list.row_text(app.filenames.index(filename))
-    assert entry.startswith(icon) and entry.endswith(filename)
-    return app._icon_prefixes()[tag] + filename
+    """The list entry for a file: its chip image (transparent without tag) is checked,
+    the expected text (library marker column + name) returned."""
+    index = app.filenames.index(filename)
+    assert app.file_list.row_image(index) == str(app._chip(tag))
+    return app._dup_prefix(filename, bool(tag)) + filename
 
 
 def entries(app):
@@ -197,7 +197,8 @@ def test_remove_all_tags(app, folder):
     app.toggle_tag(TAG_OUTTAKE)
     app.remove_all_tags()
     assert app.tags == {}
-    assert not any("😞" in e for e in entries(app))
+    blank = str(app._chip(""))
+    assert all(app.file_list.row_image(i) == blank for i in range(app.file_list.size()))
     assert "removed tags from 2 file(s)" in console(app)
 
 
@@ -280,7 +281,7 @@ def test_open_folder_menu_opens_current_folder(app, folder, monkeypatch):
     app.root.update()
     button = app.open_folder_button
     assert button.winfo_ismapped() and "Open folder" in button.cget("text")
-    assert button.winfo_y() < app.file_list.winfo_y()      # on top of the file list
+    assert button.winfo_rooty() < app.file_list.winfo_rooty()  # in the toolbar above the list
     button.invoke()
     assert opened == [str(folder)]
     app.show_workspace_screen()
@@ -291,11 +292,12 @@ def test_open_folder_menu_opens_current_folder(app, folder, monkeypatch):
 def test_settings_menu_sits_at_the_right_end(app):
     app.root.update()
     buttons = {w.cget("text"): w for w in app.menu_bar.winfo_children()}
-    assert list(buttons) == ["File", "Actions", "Settings"]
+    assert list(buttons) == ["File", "Actions", "Settings", "Help"]
     right_end = app.menu_bar.winfo_width()
     settings = buttons["Settings"]
     assert settings.winfo_x() + settings.winfo_width() >= right_end - 5
     assert all(b.winfo_x() < settings.winfo_x() for t, b in buttons.items() if t != "Settings")
+    assert buttons["Help"].winfo_x() > buttons["Actions"].winfo_x() + 100  # Help next to Settings
     assert app.menus["Settings"].entrycget(0, "label") == "Library…"
 
 
@@ -309,22 +311,22 @@ def test_open_folder_reports_errors(app, folder, monkeypatch):
 
 
 
-# ---------- icons ----------
+# ---------- tag chips ----------
 
-def test_icons_in_front_and_names_aligned(app, folder):
+def test_tag_chips_in_front_and_names_aligned(app, folder):
     app.open_workspace(str(folder))
     app.toggle_tag(TAG_OUTTAKE)            # IMG_1.jpg + IMG_1.NEF
     select(app, 2)
     app.toggle_tag(TAG_DELETE)             # IMG_2.jpg + IMG_2.NEF
 
-    rows = entries(app)
-    assert rows[0].startswith("😞") and rows[2].startswith("🗑")
-    assert not rows[4].lstrip().startswith(("😞", "🗑"))  # untagged: blank column
-
     fl = app.file_list
-    widths = {(fl.bold_font if fl.row_tags(i) else fl.font).measure(e[:len(e) - len(f)])
-              for i, (e, f) in enumerate(zip(rows, app.filenames))}
-    assert max(widths) - min(widths) <= 3  # names start at (almost) the same x position
+    images = [fl.row_image(i) for i in range(fl.size())]
+    assert images[0] == images[1] == str(app._chip(TAG_OUTTAKE))
+    assert images[2] == str(app._chip(TAG_DELETE))
+    assert images[4] == str(app._chip(""))           # untagged: an empty chip of the same width
+    assert len({(app._chip(t).width(), app._chip(t).height()) for t in ("", TAG_OUTTAKE, TAG_DELETE)}) == 1
+    assert entries(app) == app.filenames             # no emoji or padding in the text
+    assert app._chip("").height() < fl.row_height
 
 
 
@@ -335,9 +337,9 @@ def test_tagged_rows_are_bold_and_coloured(app, folder):
     assert fl.row_tags(0) == ("tagged", TAG_OUTTAKE) and fl.row_tags(2) == ()
     assert fl.bold_font.actual("weight") == "bold"
     assert str(fl.tag_configure("tagged", "font")) == str(fl.bold_font)
-    assert str(fl.tag_configure(TAG_OUTTAKE, "foreground")) == app.TAG_COLORS[TAG_OUTTAKE]
+    assert str(fl.tag_configure(TAG_OUTTAKE, "foreground")) == app.colors[TAG_OUTTAKE]
     assert fl.bold_font.actual("size") == fl.font.actual("size")  # bold, not bigger
-    assert str(fl.tag_configure(TAG_DELETE, "foreground")) == app.TAG_COLORS[TAG_DELETE]
+    assert str(fl.tag_configure(TAG_DELETE, "foreground")) == app.colors[TAG_DELETE]
 
 
 def test_arrow_keys_move_through_list(app, folder):
@@ -432,7 +434,7 @@ def test_duplicates_marked_from_index_with_jpg_raw_as_one_unit(lib_app, folder):
     assert not rows[4].strip().startswith(("=", "≈"))
     assert DUP in lib_app.file_list.row_tags(0)
     assert "Duplicate check: 3 of 6 files already in library" in console(lib_app)
-    assert "Duplicate check: on" in lib_app.status_label.cget("text")
+    assert "files in library index" in lib_app.status_label.cget("text")
     assert "Already in library: identical (hash)" in lib_app.info_label.cget("text")
     assert "2026/07/IMG_1.jpg" in lib_app.info_label.cget("text")
 
@@ -460,7 +462,7 @@ def test_filter_and_next_duplicate(lib_app, folder):
 
 def test_filter_is_disabled_without_duplicate_check(app, folder):
     app.open_workspace(str(folder))
-    assert all(b.cget("state") == tk.DISABLED for b in app.filter_buttons)
+    assert str(app.filter_box.cget("state")) == "disabled"
     press(app, "d")
     assert "Duplicate check is off" in console(app)
 
@@ -499,7 +501,7 @@ def test_compare_on_loads_library_image_lazily_with_cache(lib_setup, app_factory
     wait_until(app, lambda: app.lib_state.library)
     select(app, 0)                                       # IMG_1.jpg, a duplicate
     press(app, "c")
-    assert app.compare_on and "ON" in app.compare_button.cget("text")
+    assert app.compare_on and app.compare_var.get()
     image_label, caption = app.compare_panes["library"]
     wait_until(app, lambda: image_label.cget("image"))
     assert "2026/07/IMG_1.jpg" in caption.cget("text")
@@ -536,9 +538,9 @@ def test_library_unreachable_keeps_flags_but_disables_compare(lib_setup, app_fac
     open_and_check(app, folder)                          # flags come from the index alone
     wait_until(app, lambda: not app.lib_checking)
     assert app.statuses["IMG_1.jpg"] == DUP
-    assert app.compare_button.cget("state") == tk.DISABLED
-    assert "library not reachable" in app.compare_reason.cget("text")
-    assert "Library: not reachable" in app.status_label.cget("text")
+    assert app.compare_button.instate(["disabled"])
+    assert "library not reachable" in app.compare_unavailable_reason()
+    assert "Library not reachable" in app.status_label.cget("text")
     select(app, 0)
     press(app, "c")
     assert not app.compare_on and "Compare mode is not available" in console(app)
@@ -553,7 +555,7 @@ def test_compare_switches_off_when_library_goes_away(lib_setup, lib_app, folder)
     select(lib_app, 0)
     wait_until(lib_app, lambda: not lib_app.compare_on)
     assert "compare mode switched off" in console(lib_app)
-    assert lib_app.compare_button.cget("state") == tk.DISABLED
+    assert lib_app.compare_button.instate(["disabled"])
 
 
 def test_database_unreachable_original_features_still_work(tmp_path, folder, app_factory, monkeypatch):
@@ -567,8 +569,7 @@ def test_database_unreachable_original_features_still_work(tmp_path, folder, app
     app = app_factory()
     app.open_workspace(str(folder))
     wait_until(app, lambda: not app.lib_checking)
-    assert "Database: not reachable" in app.status_label.cget("text")
-    assert "Duplicate check: off" in app.status_label.cget("text")
+    assert "Database not reachable, duplicate check off" in app.status_label.cget("text")
     assert "Database not reachable" in console(app)
     assert app.statuses == {} and entries(app) == [shown(app, f) for f in app.filenames]
 
@@ -598,7 +599,7 @@ def test_hanging_library_path_never_blocks(lib_setup, app_factory, folder, monke
     assert app.filenames and selected(app) == "IMG_1.jpg"
     assert "checking" in app.status_label.cget("text")
     wait_until(app, lambda: not app.lib_checking)
-    assert "Library: not reachable" in app.status_label.cget("text")
+    assert "Library not reachable" in app.status_label.cget("text")
     wait_until(app, lambda: app.statuses)                # the database is fine: flags still come
 
 
@@ -637,20 +638,20 @@ def test_library_settings_change_path_scans_and_persists(tmp_path, folder, app_f
     copy_into_library(str(lib), folder, "IMG_3.jpg", "x/IMG_3.jpg")
     app = app_factory()
     wait_until(app, lambda: not app.lib_checking)
-    assert "Library: not set" in app.status_label.cget("text")
+    assert "No library set" in app.status_label.cget("text")
     app.open_workspace(str(folder))
 
     app.open_library_settings()
     dialog = app.library_dialog
-    assert dialog.rescan_button.cget("state") == tk.DISABLED
+    assert dialog.rescan_button.instate(["disabled"])
     dialog.path_var.set(str(lib))
-    wait_until(app, lambda: dialog.change_button.cget("state") == tk.NORMAL)  # database probed
+    wait_until(app, lambda: dialog.change_button.instate(["!disabled"]))  # database probed
     dialog.change_button.invoke()
     wait_until(app, lambda: app.scan_cancel is None and not app.lib_checking and app.lib_state.count == 1)
     wait_until(app, lambda: app.statuses.get("IMG_3.jpg") == DUP)
     assert "1 files indexed" in dialog.count_label.cget("text")
     assert "Last scan: never" not in dialog.count_label.cget("text")
-    assert dialog.rescan_button.cget("state") == tk.NORMAL
+    assert dialog.rescan_button.instate(["!disabled"])
     dialog.close()
     assert library.LibrarySettings.load(app.lib_settings.config_dir).path == str(lib)
 
@@ -847,3 +848,147 @@ def test_compare_video_missing_in_library(video_lib, app_factory, folder, fake_p
     wait_until(app, lambda: "No longer in the library" in image_label.cget("text"))
     assert not mapped(app.compare_videos["library"]) and "library" not in app.compare_players
     assert app.compare_players["workspace"].calls[-1] == ("play", "clip.mp4")  # still plays
+
+
+# ---------- status bar, console, shortcuts, search (issue #3) ----------
+
+def test_console_is_hidden_until_a_warning_or_error(app, folder):
+    app.open_workspace(str(folder))
+    assert not app.console_visible
+    app.log("all fine")
+    assert not app.console_visible and app.last_message_label.cget("text") == "all fine"
+    app.log("disk full", "error")
+    assert app.console_visible and str(app.console_frame) in app.v_paned.panes()
+    assert app.last_message_label.cget("text") == "disk full"
+    app.hide_console()
+    assert not app.console_visible and str(app.console_frame) not in app.v_paned.panes()
+
+
+def test_expected_warnings_only_count_on_the_console_button(app, folder):
+    app.open_workspace(str(folder))
+    press(app, "d")                                      # no duplicate check: a quiet warning
+    assert not app.console_visible
+    assert app.unread == 1 and app.console_button.cget("text") == "Console (1)"
+    app.last_message_label.event_generate("<Button-1>")  # the last message opens the console
+    assert app.console_visible and app.console_button.cget("text") == "Console"
+
+
+def test_f12_toggles_the_console_and_clear_copy(app, folder):
+    app.open_workspace(str(folder))
+    app.log("first line")
+    press(app, "F12")
+    assert app.console_visible
+    app.copy_console()
+    assert "first line" in app.root.clipboard_get()
+    app.clear_console()
+    assert console(app).strip() == "" and app.last_message_label.cget("text") == ""
+    press(app, "F12")
+    assert not app.console_visible
+
+
+def test_messages_go_to_the_log_file(app, folder):
+    app.log("written to the file", "warning", popup=False)
+    with open(os.path.join(main.config_dir(), app.LOG_FILENAME), encoding="utf-8") as f:
+        assert "WARNING written to the file" in f.read()
+
+
+def test_question_mark_opens_the_shortcuts(app, folder):
+    app.open_workspace(str(folder))
+    press(app, "question")
+    dialog = app.shortcuts_dialog
+    assert dialog is not None and dialog.winfo_exists()
+    texts = [w.cget("text") for w in dialog.winfo_children()[0].winfo_children()]
+    assert "F12" in texts and "Tag as outtake (again: untag)" in texts
+    app._close_shortcuts()
+    assert app.shortcuts_dialog is None
+
+
+def test_status_bar_counts_files_and_tags(app, folder):
+    app.open_workspace(str(folder))
+    assert "photos" in app.counts_label.cget("text") and "6 files" in app.counts_label.cget("text")
+    press(app, "1")                                      # IMG_1.jpg + NEF
+    select(app, 4)
+    press(app, "2")
+    text = app.counts_label.cget("text")
+    assert "2 outtakes" in text and "1 to delete" in text
+
+
+def test_search_filters_names_and_keeps_typing_focus(app, folder):
+    app.open_workspace(str(folder))
+    app.search_entry.focus_force()
+    app.search_var.set("edit")
+    assert app.filenames == ["photo [edit].jpg"] and selected(app) == "photo [edit].jpg"
+    assert "1 of 6 files" in app.counts_label.cget("text")
+    app.root.update()
+    assert app.root.focus_get() == app.search_entry
+    app.search_var.set("nothing like this")
+    assert app.filenames == [] and "No files match" in app.preview_label.cget("text")
+    app._clear_search()
+    assert len(app.filenames) == 6 and app.root.focus_get() == app.file_list
+
+
+def test_empty_state_hint_in_the_preview(app, folder):
+    app.show_placeholder()
+    assert "press ? for all keyboard shortcuts".lower() in app.preview_label.cget("text").lower()
+
+
+def test_toolbar_keeps_focus_on_the_list_and_compacts(app, folder):
+    app.open_workspace(str(folder))
+    app.root.geometry("1800x700")
+    app.root.update()
+    app.search_entry.focus_force()
+    app.toolbar_buttons["outtake"].invoke()
+    app.root.update()
+    assert app.tags.get("IMG_1.jpg") == [TAG_OUTTAKE]
+    assert app.root.focus_get() == app.file_list         # the keys keep working
+    assert not app.compare_button.winfo_manager()        # no library: no compare toggle
+    app.root.geometry(f"{app.MIN_SIZE[0]}x600")
+    app.root.update()
+    app._fit_toolbar()
+    assert all(str(b.cget("compound")) == "image" for b in app.toolbar_buttons.values())
+
+
+def test_theme_switch_recolours_and_is_remembered(app, folder):
+    app.open_workspace(str(folder))
+    app.set_theme(ui.THEME_DARK)
+    assert app.colors == ui.PALETTES[ui.THEME_DARK]
+    assert str(app.file_list.tag_configure(TAG_OUTTAKE, "foreground")) == ui.PALETTES[ui.THEME_DARK][TAG_OUTTAKE]
+    app.set_theme(ui.THEME_LIGHT)
+    assert str(app.file_list.tag_configure(DUP, "background")) == ui.PALETTES[ui.THEME_LIGHT]["dup"]
+    assert ui.UiState.load(main.config_dir()).theme == ui.THEME_LIGHT
+
+
+def test_window_state_is_remembered(tmp_path, folder, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "config"))
+    root = tk.Tk()
+    app = main.ImageBrowserApp(root)
+    root.geometry("900x640+30+40")
+    app.open_workspace(str(folder))
+    root.update()
+    app.paned_window.sashpos(0, 333)
+    app.quit()
+    root.destroy()
+    state = ui.UiState.load(main.config_dir())
+    assert state.geometry.startswith("900x640") and state.list_width == 333
+
+    root = tk.Tk()
+    app = main.ImageBrowserApp(root)
+    try:
+        app.open_workspace(str(folder))
+        root.update()
+        assert root.winfo_width() == 900 and root.winfo_height() == 640
+        assert abs(app.paned_window.sashpos(0) - 333) <= 2
+        assert root.minsize() == app.MIN_SIZE
+    finally:
+        app.quit()
+        root.destroy()
+        gc.collect()
+
+
+def test_home_and_end_jump_to_first_and_last(app, folder):
+    app.open_workspace(str(folder))
+    press(app, "End")
+    assert selected(app) == "photo [edit].jpg"
+    press(app, "Home")
+    assert selected(app) == "IMG_1.jpg"

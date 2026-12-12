@@ -2,3 +2,4 @@ pillow
 mpv
 pyinstaller
 psycopg[binary]
+sv-ttk

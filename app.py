@@ -15,6 +15,16 @@ from typing import Callable, Dict, List, Optional
 # videos need the full desktop client (it includes the video player)
 os.environ.setdefault("FLET_DESKTOP_FLAVOR", "full")
 
+# The Linux executable (PyInstaller) points LD_LIBRARY_PATH at its own bundled libraries. Programs we
+# start inherit it: the Flet client (built for the user's distribution) would then load the bundled,
+# older libstdc++ and fail ("GLIBCXX_3.4.32 not found"); so would xdg-open. Give them the original value.
+# This process keeps its libraries: the loader read LD_LIBRARY_PATH when it started.
+if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
+    if "LD_LIBRARY_PATH_ORIG" in os.environ:
+        os.environ["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH_ORIG"]
+    else:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+
 import flet as ft  # noqa: E402
 
 try:

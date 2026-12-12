@@ -35,14 +35,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install virtual display
-        run: sudo apt-get update && sudo apt-get install -y xvfb
-
       - name: Install Python dependencies
-        run: pip install pillow pytest "psycopg[binary]" sv-ttk
+        run: pip install pillow pytest "psycopg[binary]"
 
-      - name: Run tests (GUI tests on a virtual display)
-        run: xvfb-run -a pytest -q -rs
+      - name: Run tests
+        run: pytest -q -rs
 
   build:
     needs: test
@@ -82,8 +79,21 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Build
-        run: pyinstaller --noconfirm --clean simple_image_tool.spec
+      # flet pack runs PyInstaller and bundles the Flet desktop client (full flavor: with the video player)
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        env:
+          FLET_DESKTOP_FLAVOR: full
+        run: >-
+          flet pack app.py -y -n simple_image_tool -i assets/icon.png
+          --add-data "$PWD/assets:assets" --hidden-import psycopg_binary
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: >-
+          flet pack app.py -y -n simple_image_tool -i assets/icon.ico
+          --add-data "assets;assets" --add-binary "libmpv-2.dll;." --hidden-import psycopg_binary
 
       - uses: actions/upload-artifact@v4
         with:

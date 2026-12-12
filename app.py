@@ -4,6 +4,8 @@ renders its state and forwards clicks and keys.
 Run: python app.py
 """
 import asyncio
+import ctypes.util
+import glob
 import os
 import sys
 import threading
@@ -20,6 +22,14 @@ try:
 except ImportError:  # images still work without it
     fv = None
 
+# In the Linux executable, make python-mpv load the libmpv bundled with it. Otherwise
+# find_library picks the system libmpv, whose dependencies clash with the bundled libs.
+if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
+    _bundled_mpv = sorted(glob.glob(os.path.join(getattr(sys, "_MEIPASS", ""), "libmpv.so*")))
+    if _bundled_mpv:
+        _find_library = ctypes.util.find_library
+        ctypes.util.find_library = lambda name: _bundled_mpv[0] if name == "mpv" else _find_library(name)
+
 try:  # libmpv with GPU output: videos in X child windows (x11video) or in a separate window
     import mpv
 except (ImportError, OSError):
@@ -32,6 +42,8 @@ import fileops  # noqa: E402
 import library  # noqa: E402
 
 APP_TITLE = "Image Tool"
+# assets: next to this file, or unpacked to sys._MEIPASS in the executable
+ASSETS_DIR = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "assets")
 SEED = ft.Colors.INDIGO
 PREVIEW_BG = "#16161a"          # the preview always sits on a neutral dark background
 PREVIEW_FG = "#e6e6ea"
@@ -180,6 +192,7 @@ class ImageToolApp:
         if w.left is not None and w.top is not None:
             page.window.left, page.window.top = max(w.left, 0), max(w.top, 0)
         page.window.maximized = w.maximized
+        page.window.icon = os.path.join(ASSETS_DIR, "icon.ico" if os.name == "nt" else "icon.png")
         page.window.prevent_close = True
         page.window.on_event = self.on_window_event
         page.on_keyboard_event = self.on_key
@@ -649,8 +662,8 @@ class ImageToolApp:
 
     # ---------- videos ----------
     #
-    # Linux/X11: mpv draws straight into X child windows over the preview (NativeVideo), as smooth as
-    # the Tk app. Elsewhere Flet's own player (flet-video) is used.
+    # Linux/X11: mpv draws straight into X child windows over the preview (NativeVideo), on the GPU.
+    # Elsewhere Flet's own player (flet-video) is used.
 
     async def init_native_video(self):
         if mpv is None or not x11video.available():
@@ -1419,5 +1432,4 @@ async def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    ft.run(main, assets_dir=os.path.join(base, "assets"))
+    ft.run(main, assets_dir=ASSETS_DIR)

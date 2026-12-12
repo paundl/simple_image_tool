@@ -1,8 +1,7 @@
 pillow
 mpv
-pyinstaller
 psycopg[binary]
-sv-ttk
 flet==1.1.4
 flet-desktop==1.1.4
 flet-video==1.1.4
+pyinstaller

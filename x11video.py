@@ -1,7 +1,7 @@
 """Smooth videos inside the Flet window on Linux/X11.
 
 Flet's own video player cannot use the GPU under GTK on X11 (no EGL context): it falls back to
-software rendering, which stutters. Instead, like the Tk app, we let libmpv render straight into an
+software rendering, which stutters. Instead we let libmpv render straight into an
 X window: a child window of the app's top-level window, placed exactly over the preview area. The
 child window is drawn above Flutter's content, so it has to be hidden while a dialog or a menu is open.
 

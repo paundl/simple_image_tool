@@ -105,8 +105,13 @@ user `imagetool` and the password, and click "Test connection". The tool creates
 ## executables
 * prebuilt Linux and Windows executables: run the "Build executables" GitHub Action (or push a tag to attach them
   to a release)
+* Windows comes as a zip: unpack it once (e.g. to `C:\Tools`) and start `simple_image_tool\simple_image_tool.exe`.
+  A folder starts much faster than a single .exe, which Windows Defender would scan again on every start.
+  For an even faster start, add the folder as an exclusion in Windows Security (Virus & threat protection →
+  Manage settings → Exclusions)
 * build locally (only for the OS you are on), after `pip install -r requirements.txt`:
   `FLET_DESKTOP_FLAVOR=full flet pack app.py -n simple_image_tool -i assets/icon.png --add-data "$PWD/assets:assets" --hidden-import psycopg_binary -y`
-  → `dist/simple_image_tool` (`.exe` on Windows, use `-i assets/icon.ico` and `--add-data "assets;assets"` there)
+  → `dist/simple_image_tool`; on Windows add `-D` (a folder, see above) and use `-i assets/icon.ico` and
+  `--add-data "assets;assets"` → `dist\simple_image_tool\simple_image_tool.exe`
 * Linux: the system libmpv is bundled; the executable is tied to the distribution family it was built on
   (the Flet client inside it is). Windows: add `--add-binary "libmpv-2.dll;."` to get mpv playback

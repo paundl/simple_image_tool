@@ -51,9 +51,11 @@ jobs:
           - os: ubuntu-22.04
             artifact: simple_image_tool-linux
             file: dist/simple_image_tool
+          # a folder (zipped), not one .exe: a single-file exe unpacks ~160 MB into a new Temp
+          # folder on every start, which Windows Defender scans again each time
           - os: windows-latest
             artifact: simple_image_tool-windows
-            file: dist/simple_image_tool.exe
+            file: dist/simple_image_tool-windows.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -91,9 +93,10 @@ jobs:
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: >-
-          flet pack app.py -y -n simple_image_tool -i assets/icon.ico
-          --add-data "assets;assets" --add-binary "libmpv-2.dll;." --hidden-import psycopg_binary
+        run: |
+          flet pack app.py -y -D -n simple_image_tool -i assets/icon.ico \
+            --add-data "assets;assets" --add-binary "libmpv-2.dll;." --hidden-import psycopg_binary
+          cd dist && 7z a -tzip simple_image_tool-windows.zip simple_image_tool
 
       - uses: actions/upload-artifact@v4
         with:
@@ -113,9 +116,9 @@ jobs:
           # the tag in the file names; a "/" in the tag (e.g. release/1.0) would make a path
           version="${GITHUB_REF_NAME//\//-}"
           linux="simple_image_tool-${version}-linux-x86_64"
-          windows="simple_image_tool-${version}-windows-x86_64.exe"
+          windows="simple_image_tool-${version}-windows-x86_64.zip"
           mv simple_image_tool-linux/simple_image_tool "$linux"
-          mv simple_image_tool-windows/simple_image_tool.exe "$windows"
+          mv simple_image_tool-windows/simple_image_tool-windows.zip "$windows"
           files="$linux $windows"
           # The release may already exist (e.g. created in the GitHub UI, which also creates the tag)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

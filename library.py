@@ -27,6 +27,13 @@ ROOT_LABEL = "(this folder)"
 # not look like a backup is kept as "new", the other one is the "extra copy"
 BACKUP_WORDS = {"backup", "bak", "copy", "kopie", "sicherung", "sicherheitskopie", "duplicate", "dup", "old", "alt"}
 
+def config_dir() -> str:
+    """Config folder shared with the main app (settings, library index, reports)."""
+    base = os.environ.get("APPDATA") if os.name == "nt" else None
+    base = base or os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "simple_image_tool")
+
+
 Progress = Callable[[int, int], None]
 Cancel = Callable[[], bool]
 

@@ -116,10 +116,10 @@ def _json(data) -> str:
 
 
 TREEMAP_JS = r"""
-var COL={new:'#2e9e5b',copy:'#e9a23b',lib:'#3b82d6'},LAB={new:'new',copy:'extra copy inside the folder',lib:'already in the library'};
+var COL=CFG.col,LAB=CFG.lab,KEYS=Object.keys(CFG.col);
 var NS='http://www.w3.org/2000/svg',svg=document.getElementById('tm'),info=document.getElementById('info'),mode='all',W=960,H=520;
 function sum(n){if(n.c){if(n.tot===undefined){n.tot=n.c.reduce(function(s,c){return s+sum(c)},0)}return n.tot}return n.s}
-function cnt(n,o){o=o||{new:0,copy:0,lib:0,files:0,b:0};if(n.c){n.c.forEach(function(c){cnt(c,o)})}else{var k=n.k||1;o[n.t]+=k;o.files+=k;o.b+=n.s}return o}
+function cnt(n,o){if(!o){o={files:0,b:0};KEYS.forEach(function(k){o[k]=0})}if(n.c){n.c.forEach(function(c){cnt(c,o)})}else{var k=n.k||1;o[n.t]+=k;o.files+=k;o.b+=n.s}return o}
 function mb(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?(b/1048576).toFixed(1)+' MB':(b/1024).toFixed(0)+' KB'}
 function el(t,a){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);svg.appendChild(e);return e}
 function squarify(items,x,y,w,h){var out=[],rest=items.slice().sort(function(a,b){return b.v-a.v}),tot=rest.reduce(function(s,i){return s+i.v},0);if(tot<=0)return out;var k=w*h/tot;rest.forEach(function(i){i.a=i.v*k});
@@ -135,7 +135,7 @@ function draw(n,x,y,w,h,path){
  squarify(n.c.map(function(c){return{n:c,v:sum(c)}}),x,y,w,h).forEach(function(r){var c=r.n;
   if(c.c){var hd=r.w>70&&r.h>40?18:0,pp=path+c.n+'/',o=cnt(c);
    var f=el('rect',{x:r.x+.5,y:r.y+.5,width:Math.max(0,r.w-1),height:Math.max(0,r.h-1),rx:4,fill:'#eef0f7',stroke:c.m?'#d64545':'#c9cde0','stroke-width':c.m?2:1});
-   var msg=pp+'  -  '+o.files+' files, '+mb(o.b)+': '+o.new+' new, '+o.copy+' extra copies, '+o.lib+' already in library'+(c.m?'.  Mixed folder: clean it up before sorting.':'');
+   var msg=pp+'  -  '+o.files+' files, '+mb(o.b)+': '+KEYS.map(function(k){return o[k]+' '+LAB[k]}).join(', ')+(c.m?'.  Mixed folder: clean it up before sorting.':'');
    f.addEventListener('mouseenter',function(){info.textContent=msg});
    if(hd){var t=el('text',{x:r.x+6,y:r.y+14,'font-size':12,'font-weight':600,fill:'#1d2233','pointer-events':'none'});t.textContent=c.n;
     if(c.m){el('circle',{cx:r.x+r.w-12,cy:r.y+10,r:7,fill:'#d64545'});var b=el('text',{x:r.x+r.w-12,y:r.y+14,'font-size':11,'font-weight':700,'text-anchor':'middle',fill:'#fff','pointer-events':'none'});b.textContent='!'}}
@@ -150,7 +150,14 @@ render();
 """
 
 
-def treemap_section(report: FolderReport) -> str:
+LIBRARY_CFG = {
+    "col": {"new": "#2e9e5b", "copy": "#e9a23b", "lib": "#3b82d6"},
+    "lab": {"new": "new", "copy": "extra copy inside the folder", "lib": "already in the library"},
+    "modes": [("new", "New only"), ("copy", "Extra copies only"), ("lib", "Already in library only")],
+}
+
+
+def treemap_section(report, cfg=LIBRARY_CFG) -> str:
     if not report.files:
         return ""
     grouped = len(report.files) > MAX_TILES
@@ -158,12 +165,12 @@ def treemap_section(report: FolderReport) -> str:
             f"({len(report.files)} files).</p>" if grouped else "")
     return ("<h3>Treemap</h3>"
             "<div id='modes' class='modes'><span class='sub'>Highlight</span>"
-            "<button data-m='all' class='on'>Everything</button><button data-m='new'>New only</button>"
-            "<button data-m='copy'>Extra copies only</button><button data-m='lib'>Already in library only</button></div>"
+            "<button data-m='all' class='on'>Everything</button>"
+            + "".join(f"<button data-m='{k}'>{_e(t)}</button>" for k, t in cfg["modes"]) + "</div>"
             "<svg id='tm' viewBox='0 0 960 520' width='100%' role='img' "
             "aria-label='Treemap: every folder is a tile, every file a sub-tile coloured by status'></svg>"
             f"<div id='info' class='info'>Hover a tile or a folder title. The area of a tile is the file size.</div>{note}"
-            f"<script>var DATA={_json(build_tree(report))};{TREEMAP_JS}</script>")
+            f"<script>var CFG={_json(cfg)};var DATA={_json(build_tree(report))};{TREEMAP_JS}</script>")
 
 
 def render(report: FolderReport) -> str:

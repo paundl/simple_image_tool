@@ -37,9 +37,11 @@ jobs:
           - os: ubuntu-22.04
             artifact: simple_image_tool-linux
             file: dist/simple_image_tool
+            analysis_file: dist/simple_image_analysis
           - os: windows-latest
             artifact: simple_image_tool-windows
             file: dist/simple_image_tool.exe
+            analysis_file: dist/simple_image_analysis.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -66,12 +68,16 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Build
-        run: pyinstaller --noconfirm --clean simple_image_tool.spec
+        run: |
+          pyinstaller --noconfirm --clean simple_image_tool.spec
+          pyinstaller --noconfirm --clean simple_image_analysis.spec
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.file }}
+          path: |
+            ${{ matrix.file }}
+            ${{ matrix.analysis_file }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -85,7 +91,9 @@ jobs:
         run: |
           mv simple_image_tool-linux/simple_image_tool simple_image_tool-linux-x86_64
           mv simple_image_tool-windows/simple_image_tool.exe simple_image_tool-windows-x86_64.exe
-          files="simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe"
+          mv simple_image_tool-linux/simple_image_analysis simple_image_analysis-linux-x86_64
+          mv simple_image_tool-windows/simple_image_analysis.exe simple_image_analysis-windows-x86_64.exe
+          files="simple_image_tool-linux-x86_64 simple_image_tool-windows-x86_64.exe simple_image_analysis-linux-x86_64 simple_image_analysis-windows-x86_64.exe"
           # The release may already exist (e.g. created in the GitHub UI, which also creates the tag)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --clobber

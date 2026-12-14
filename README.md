@@ -16,10 +16,6 @@
   * Actions -> Move to OUTTAKES moves only the outtakes
   * Hash check for moved files before deleting the originals
   * a file already in the target folder is never overwritten; it is skipped and stays tagged
-* library report (compare a folder with your image library, read-only)
-  * Library -> Set library folder… takes the library (source of truth); the index (size + hash of every file) is kept in a local sqlite file in the config folder, so the library is only read when it is scanned
-  * Library -> Rescan library: only new or changed files are read again
-  * Library -> Compare folder with library…: a visual report (opens in the browser, saved in the config folder under `reports/`) that shows how many files are new, how many are already in the library, duplicates inside the folder (e.g. a backup copy in a subfolder), mixed folders and a per-subfolder breakdown; nothing is moved
 * videos (mp4, mov, mkv, avi, webm, mts, ...) are listed next to images
   * played inside the app: [space] play/pause, [←]/[→] seek 5 s, seek bar below the video
   * tagged and moved to OUTTAKES the same way as images
@@ -27,6 +23,12 @@
 ## requirements
 * `pip install pillow mpv`
 * video playback needs libmpv on the system (e.g. `sudo apt install libmpv2`); without it images still work
+
+## simple image analysis (separate tool, `analysis.py`)
+A second, read-only program next to the image tool; it never moves or changes files in the folders it looks at. Run `python analysis.py`.
+* library report: Library folder… / Rescan library / Compare folder with library… compare a folder with your image library (the index of size + hash is a local sqlite file in the config folder, so the library is only read when scanned) and open a visual HTML report with a treemap
+* subfolder trace: Find copies of a subfolder… takes a big folder and a subfolder inside it (e.g. all photos of 2026 and the subfolder Greece), searches the rest of the big folder for copies of the subfolder's photos and opens a report that shows where they are. Afterwards it offers to **copy** the subfolder and the folders that hold copies into one new empty folder, one copy per identical photo (originals and library untouched, `collection_sources.json` lists where each file came from)
+* separate executable: `pyinstaller --noconfirm --clean simple_image_analysis.spec` -> `dist/simple_image_analysis`
 
 ## tests
 * `pip install pytest` and run `pytest` in the project folder

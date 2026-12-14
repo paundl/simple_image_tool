@@ -6,13 +6,13 @@ import os
 binaries = []
 # Windows: python-mpv looks for the DLL next to mpv.py, i.e. the bundle root.
 # Put libmpv-2.dll next to this spec to get video playback in the .exe.
-# Linux: PyInstaller picks up the system libmpv.so on its own; main.py makes
+# Linux: PyInstaller picks up the system libmpv.so on its own; ImageApp.py makes
 # python-mpv load that bundled copy instead of the one on the user's system.
 if os.name == 'nt' and os.path.isfile('libmpv-2.dll'):
     binaries.append(('libmpv-2.dll', '.'))
 
 a = Analysis(
-    ['main.py'],
+    ['ImageApp.py'],
     pathex=[],
     binaries=binaries,
     datas=[('assets/icon.png', 'assets')],  # window icon, loaded at runtime

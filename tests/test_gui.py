@@ -11,10 +11,10 @@ import tkinter.font as tkfont
 import pytest
 from PIL import Image
 
-import main
+import ImageApp as main
 from fileops import TAG_DELETE, TAG_OUTTAKE
 
-# Same as main.py's __main__: the ibus XIM bridge can crash Tk on startup.
+# Same as ImageApp.py's __main__: the ibus XIM bridge can crash Tk on startup.
 os.environ["XMODIFIERS"] = "@im=none"
 
 

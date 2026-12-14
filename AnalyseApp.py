@@ -1,4 +1,4 @@
-"""Simple Image Analysis: a separate tool next to Simple Image Tool (main.py).
+"""Simple Image Analysis: a separate tool next to Simple Image Tool (ImageApp.py).
 
 It never moves or changes files in the folders it looks at. Two jobs:
   * compare a folder with the image library (library report)

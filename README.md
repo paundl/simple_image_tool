@@ -24,8 +24,8 @@
 * `pip install pillow mpv`
 * video playback needs libmpv on the system (e.g. `sudo apt install libmpv2`); without it images still work
 
-## simple image analysis (separate tool, `analysis.py`)
-A second, read-only program next to the image tool; it never moves or changes files in the folders it looks at. Run `python analysis.py`.
+## simple image analysis (separate tool, `AnalyseApp.py`)
+A second, read-only program next to the image tool; it never moves or changes files in the folders it looks at. Run `python AnalyseApp.py`.
 * library report: Library folder… / Rescan library / Compare folder with library… compare a folder with your image library (the index of size + hash is a local sqlite file in the config folder, so the library is only read when scanned) and open a visual HTML report with a treemap
 * subfolder trace: Find copies of a subfolder… takes a big folder and a subfolder inside it (e.g. all photos of 2026 and the subfolder Greece), searches the rest of the big folder for copies of the subfolder's photos and opens a report that shows where they are. Afterwards it offers to **copy** the subfolder and the folders that hold copies into one new empty folder, one copy per identical photo (originals and library untouched, `collection_sources.json` lists where each file came from)
 * separate executable: `pyinstaller --noconfirm --clean simple_image_analysis.spec` -> `dist/simple_image_analysis`

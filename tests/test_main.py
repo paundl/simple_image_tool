@@ -1,4 +1,4 @@
-from main import WorkspaceStore, format_time
+from ImageApp import WorkspaceStore, format_time
 
 
 def test_format_time():

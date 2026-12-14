@@ -5,7 +5,7 @@
 binaries = []
 
 a = Analysis(
-    ['analysis.py'],
+    ['AnalyseApp.py'],
     pathex=[],
     binaries=binaries,
     datas=[],

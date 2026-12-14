@@ -531,6 +531,30 @@ def library_file_path(root: str, entry: LibraryFile) -> Tuple[str, bool]:
     return path, size == entry.size
 
 
+EXIF_ORIENTATION = 0x0112
+SIDEWAYS = {5, 6, 7, 8}     # EXIF orientations that swap width and height
+
+
+def open_scaled(img: Image.Image, max_side: int) -> Tuple[Image.Image, Tuple[int, int]]:
+    """An opened image, decoded at reduced size where the format allows it (JPEG: 1/2, 1/4 or
+    1/8 – much faster than decoding 24 megapixels and scaling down), turned upright (EXIF) and
+    at most max_side on its longest side. Returns (image, full upright size)."""
+    w, h = img.size
+    try:
+        sideways = img.getexif().get(EXIF_ORIENTATION) in SIDEWAYS
+    except Exception:
+        sideways = False
+    full = (h, w) if sideways else (w, h)
+    scale = max_side / max(w, h)
+    if scale < 1:
+        img.draft(None, (max(1, int(w * scale)), max(1, int(h * scale))))  # same aspect: no-op if not JPEG
+    img = ImageOps.exif_transpose(img)
+    img.load()
+    if max(img.size) > max_side:
+        img.thumbnail((max_side, max_side))
+    return img, full
+
+
 def load_library_image(root: str, entry: LibraryFile, max_px: int = 1600
                        ) -> Tuple[Image.Image, bool]:
     """Read a library image once over the network, check it against the index and scale it
@@ -548,10 +572,7 @@ def load_library_image(root: str, entry: LibraryFile, max_px: int = 1600
         raise LibraryFileError(f"Cannot read {entry.path}: {e}") from e
     unchanged = hashlib.sha1(data).hexdigest() == entry.hash
     try:
-        img = Image.open(io.BytesIO(data))
-        img = ImageOps.exif_transpose(img)
-        img.thumbnail((max_px, max_px))
-        img.load()
+        img, _ = open_scaled(Image.open(io.BytesIO(data)), max_px)
     except Exception as e:
         raise LibraryFileError(f"Cannot show {entry.path}: {e}") from e
     return img, unchanged

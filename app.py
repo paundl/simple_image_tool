@@ -4,6 +4,9 @@ renders its state and forwards clicks and keys.
 Run: python app.py
 """
 import asyncio
+import time
+
+STARTED = time.perf_counter()   # for "Window ready after …" in the console
 import ctypes.util
 import glob
 import os
@@ -61,7 +64,10 @@ PREVIEW_MUTED = "#a0a0aa"
 TAG_COLORS = {core.TAG_OUTTAKE: "#3b78e7", core.TAG_DELETE: "#d93a3a"}
 ORANGE = "#ff9f1c"              # files already in the library
 ROW_HEIGHT = 28
+SLOW_PREVIEW = 1.0              # seconds: a preview taking longer is noted in the console
 PREVIEW_CACHE = 12
+CONSOLE_LINES = 500             # the console shows the last 500 messages
+PREVIEW_SIDES = (1280, 1920, core.PREVIEW_MAX)   # preview sizes (longest side, physical pixels)
 MIN_W, MIN_H = 860, 560
 HANDLE_W = 6                    # the drag handle between list and preview
 PANE_TITLE_H, PANE_CAPTION_H = 18, 30   # fixed, so the compare video rectangles can be computed
@@ -101,6 +107,8 @@ class ImageToolApp:
         self.menu_open = False
         self._geo = {"header": 0.0, "toolbar": 0.0, "area": (0.0, 0.0)}
         self._seeking = False
+        self._preview_side = 0
+        self._log_shown = (0, None)  # console: how many messages are shown, and the first one
         self.library_dialog: Optional["LibraryDialog"] = None
 
     # ---------- plumbing ----------
@@ -604,12 +612,23 @@ class ImageToolApp:
         lines = [s.file_line(name, resolution), s.rotation_text(name), s.duplicate_text(name)]
         self.caption.value = "\n".join(line for line in lines if line)
 
+    def preview_side(self) -> int:
+        """How large previews are made: as large as the preview area on screen, in steps (a
+        6000 px photo decodes 2-4x faster at 1280 or 1920 px than at full size)."""
+        media = self.page.media
+        dpr = media.device_pixel_ratio if media and media.device_pixel_ratio else 1.0
+        need = max(self._geo["area"]) * dpr
+        if not need:
+            return 1920  # not measured yet
+        return next((side for side in PREVIEW_SIDES if need <= side), PREVIEW_SIDES[-1])
+
     def _preview_key(self, path: str) -> tuple:
+        """(path, turn, mtime, size): the decoded preview to reuse."""
         try:
             mtime = os.path.getmtime(path)
         except OSError:
             mtime = 0
-        return path, self.session.rotations.get(os.path.basename(path), 0), mtime
+        return path, self.session.rotations.get(os.path.basename(path), 0), mtime, self.preview_side()
 
     def show_image(self, name: str):
         s = self.session
@@ -627,16 +646,25 @@ class ImageToolApp:
         if not isinstance(self.preview_area.content, ft.Image):
             self.preview_area.content = ft.ProgressRing(width=32, height=32)
             self.preview_area.alignment = ft.Alignment.CENTER
-        degrees = key[1]
-        self.run_in_background(lambda: core.load_preview(path, degrees),
-                               lambda result: self._preview_loaded(gen, key, name, result),
+        degrees, side = key[1], key[3]
+        started = time.perf_counter()
+
+        def work():
+            result = core.load_preview(path, degrees, side)
+            return result, time.perf_counter() - started
+        self.run_in_background(work,
+                               lambda timed: self._preview_loaded(gen, key, name, *timed, started),
                                lambda error: self._preview_failed(gen, name, error))
 
-    def _preview_loaded(self, gen: int, key: tuple, name: str, result):
+    def _preview_loaded(self, gen: int, key: tuple, name: str, result, load_time: float, started: float):
         self._remember_preview(key, result)
         if gen == self._preview_gen and self.session.selected == name and self.session.compare is None:
             self._show_preview_bytes(name, *result)
             self._preload(name)
+            total = time.perf_counter() - started
+            if total > SLOW_PREVIEW:  # where the time goes, for reports from slow machines
+                self.session.log(f"Slow preview: {name} took {total:.1f} s ({load_time:.1f} s reading and "
+                                 f"decoding the file, {len(result[0]) // 1024} KB at {key[3]} px).", popup=False)
 
     def _remember_preview(self, key, result):
         self.previews[key] = result
@@ -668,7 +696,7 @@ class ImageToolApp:
             path = os.path.join(s.folder, other)
             key = self._preview_key(path)
             if key not in self.previews:
-                self.run_in_background(lambda: core.load_preview(path, key[1]),
+                self.run_in_background(lambda: core.load_preview(path, key[1], key[3]),
                                        lambda result: self._remember_preview(key, result), lambda e: None)
             return
 
@@ -713,6 +741,12 @@ class ImageToolApp:
         def handler(e):
             if part == "area":
                 self._geo["area"] = (e.width, e.height)
+                side = self.preview_side()
+                grew, self._preview_side = side > self._preview_side > 0, side
+                name = self.session.selected
+                if grew and name and not core.is_video(name):  # sharper preview for the larger area
+                    self.dirty.add("selection")
+                    self.refresh()
             else:
                 self._geo[part] = e.height
             self.sync_native()
@@ -960,7 +994,7 @@ class ImageToolApp:
             own = self.previews.get(key)
             if own is None:
                 try:
-                    own = core.load_preview(path, key[1])
+                    own = core.load_preview(path, key[1], key[3])
                     self._remember_preview(key, own)
                 except Exception as e:
                     own = e
@@ -1033,11 +1067,20 @@ class ImageToolApp:
     def render_log(self):
         con = self.session.console
         colors = {"warning": "#e5a50a", "error": "#f48771"}
-        self.console_list.controls = [
-            ft.Text(spans=[ft.TextSpan(e.time + "  ", ft.TextStyle(color="#808080")),
-                           ft.TextSpan(e.message, ft.TextStyle(color=colors.get(e.level, "#d4d4d4")))],
-                    font_family="monospace", size=13, selectable=True)
-            for e in con.entries[-500:]]
+
+        def line(e):
+            return ft.Text(spans=[ft.TextSpan(e.time + "  ", ft.TextStyle(color="#808080")),
+                                  ft.TextSpan(e.message, ft.TextStyle(color=colors.get(e.level, "#d4d4d4")))],
+                           font_family="monospace", size=13, selectable=True)
+        # messages are only appended (or all cleared): add the new lines instead of sending all again
+        shown, first = self._log_shown
+        entries = con.entries
+        if entries and shown <= len(entries) and shown and entries[0] is first:
+            self.console_list.controls.extend(line(e) for e in entries[shown:])
+        else:
+            self.console_list.controls = [line(e) for e in entries[-CONSOLE_LINES:]]
+        del self.console_list.controls[:-CONSOLE_LINES]
+        self._log_shown = (len(entries), entries[0] if entries else None)
         self.console_panel.visible = con.visible
         last = con.last
         self.last_message.value = " ".join(last.message.split()) if last else ""
@@ -1440,8 +1483,12 @@ class LibraryDialog:
 
 
 async def main(page: ft.Page):
+    window_up = time.perf_counter()
     app = ImageToolApp(page)
     app.build()
+    app.session.log(f"Window ready after {window_up - STARTED:.1f} s (starting the Flet window), "
+                    f"interface built in {time.perf_counter() - window_up:.1f} s.", popup=False)
+    app.refresh()
 
 
 if __name__ == "__main__":

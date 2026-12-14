@@ -95,17 +95,17 @@ def encode_preview(img: Image.Image, degrees: int = 0, max_side: int = PREVIEW_M
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     out = io.BytesIO()
-    img.save(out, "JPEG", quality=90)
+    img.save(out, "JPEG", quality=85)   # for the screen: 85 looks the same and is much smaller
     return out.getvalue()
 
 
-def load_preview(path: str, degrees: int = 0) -> Tuple[bytes, Tuple[int, int]]:
-    """(JPEG bytes, original size as shown, i.e. after EXIF and the user's turn)."""
-    with Image.open(path) as img:
-        img = ImageOps.exif_transpose(img)
-        img.load()
-    shown = turn(img, degrees)
-    return encode_preview(shown, 0), shown.size
+def load_preview(path: str, degrees: int = 0, max_side: int = PREVIEW_MAX) -> Tuple[bytes, Tuple[int, int]]:
+    """(JPEG bytes at most max_side on the longest side, original size as shown, i.e. after
+    EXIF and the user's turn). Decodes at reduced size where possible (see library.open_scaled)."""
+    with Image.open(path) as src:
+        img, (w, h) = library.open_scaled(src, max_side)
+    shown = (h, w) if degrees % 180 == 90 else (w, h)
+    return encode_preview(img, degrees, max_side), shown
 
 
 # ---------- remembered state ----------

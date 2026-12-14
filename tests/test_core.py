@@ -182,6 +182,22 @@ def test_large_previews_are_scaled_down(tmp_path):
         assert max(img.size) == core.PREVIEW_MAX
 
 
+def test_previews_for_a_smaller_screen_keep_the_real_size_and_orientation(tmp_path):
+    path = tmp_path / "sideways.jpg"
+    img = Image.new("RGB", (6000, 4000), (200, 50, 50))
+    exif = img.getexif()
+    exif[0x0112] = 6                                  # the camera was held upright
+    img.save(path, exif=exif.tobytes())
+    data, size = core.load_preview(str(path), 0, 1280)
+    assert size == (4000, 6000)                       # the caption shows the real, upright size
+    with Image.open(__import__("io").BytesIO(data)) as shown:
+        assert shown.size == (853, 1280)
+    data, size = core.load_preview(str(path), 90, 1280)
+    assert size == (6000, 4000)
+    with Image.open(__import__("io").BytesIO(data)) as shown:
+        assert shown.size == (1280, 853)
+
+
 # ---------- console ----------
 
 def test_console_opens_on_errors_but_not_on_expected_warnings(session, config):

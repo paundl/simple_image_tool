@@ -7,10 +7,16 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter.font as tkfont
 from PIL import Image, ImageTk, ImageOps
 import json
+import queue
+import threading
+import webbrowser
+from pathlib import Path
 from typing import List, Dict
 import time
 
 import fileops
+import library
+import report_html
 
 # In the Linux executable, make python-mpv load the libmpv bundled with it. Otherwise
 # find_library picks the system libmpv, whose dependencies clash with the bundled libs.
@@ -162,6 +168,9 @@ class ImageBrowserApp:
         self.video_active = False   # True while the video panel is shown
         self.seek_dragging = False
         self.workspaces = WorkspaceStore()
+        self.settings = library.Settings(os.path.join(config_dir(), "settings.json"))
+        self.library = library.LibraryIndex(os.path.join(config_dir(), "library_index.db"))
+        self.busy = False           # one background job (library scan / report) at a time
         self._setup_ui()
         self._setup_workspace_screen()
         # Bind specifically to the listbox so it catches the event first
@@ -266,6 +275,13 @@ class ImageBrowserApp:
         action_menu.add_command(label="Move all raw images to dir RAW", command=self.move_all_nef_to_raw_dir)
         action_menu.add_separator()
         action_menu.add_command(label="Remove all tags", command=self.remove_all_tags)
+
+        library_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Library", menu=library_menu)
+        library_menu.add_command(label="Set library folder…", command=self.set_library_folder)
+        library_menu.add_command(label="Rescan library", command=self.rescan_library)
+        library_menu.add_separator()
+        library_menu.add_command(label="Compare folder with library…", command=self.compare_folder_with_library)
 
         # top level item: shows the current folder in the system file browser
         menubar.add_command(label="Open folder", command=self.show_in_file_browser)
@@ -611,6 +627,123 @@ class ImageBrowserApp:
         self.console.insert(tk.END, message.rstrip() + "\n", level)
         self.console.config(state=tk.DISABLED)
         self.console.see(tk.END)
+
+    # ---------- library ----------
+
+    def _run_background(self, title: str, work, on_done):
+        """Run work(progress) in a thread; the log and on_done stay on the Tk thread."""
+        if self.busy:
+            self.log(f"{title}: another job is still running, please wait.", "warning")
+            return
+        self.busy = True
+        messages: "queue.Queue" = queue.Queue()
+
+        def runner():
+            try:
+                messages.put(("done", work(lambda done, total: messages.put(("progress", done, total)))))
+            except Exception as e:  # reported in the console, never crashes the tool
+                messages.put(("error", e))
+
+        threading.Thread(target=runner, daemon=True).start()
+        state = {"last": 0.0}
+
+        def poll():
+            finished = False
+            while True:
+                try:
+                    msg = messages.get_nowait()
+                except queue.Empty:
+                    break
+                if msg[0] == "progress":
+                    if time.time() - state["last"] > 2 and msg[2]:
+                        state["last"] = time.time()
+                        self.log(f"{title}: {msg[1]} / {msg[2]} files…")
+                elif msg[0] == "error":
+                    finished = True
+                    self.busy = False
+                    self.log(f"{title} failed: {msg[1]}", "error")
+                else:
+                    finished = True
+                    self.busy = False
+                    on_done(msg[1])
+            if not finished:
+                self.root.after(150, poll)
+
+        self.root.after(150, poll)
+
+    def set_library_folder(self):
+        folder = filedialog.askdirectory(title="Select the image library (source of truth)",
+                                         initialdir=self.settings.library_path or None)
+        if not folder:
+            return
+        folder = os.path.normpath(folder)
+        if self.settings.library_path and self.settings.library_path != folder:
+            if not messagebox.askyesno("Change library folder",
+                                       "The old index is forgotten and the new folder is scanned from "
+                                       "scratch. This reads every file once.\n\nContinue?"):
+                return
+        self.settings.library_path = folder
+        try:
+            self.settings.save()
+        except OSError as e:
+            self.log(f"Could not save the settings: {e}", "error")
+        self.rescan_library()
+
+    def rescan_library(self):
+        path = self.settings.library_path
+        if not path:
+            self.log("Library: set the library folder first (Library -> Set library folder…).", "warning")
+            return
+        if not os.path.isdir(path):
+            self.log(f"Library: folder not reachable: {path}", "warning")
+            return
+        self.log(f"Library: scanning {path} (only new or changed files are read)…")
+
+        def done(result):
+            self.log(f"Library: {result.total} files, {result.added} added, {result.updated} changed, "
+                     f"{result.removed} removed" + (f", {len(result.unreadable)} unreadable"
+                                                     if result.unreadable else "") + ".",
+                     "warning" if result.unreadable else "info")
+
+        self._run_background("Library scan", lambda progress: self.library.scan(path, progress), done)
+
+    def compare_folder_with_library(self):
+        path = self.settings.library_path
+        if not path:
+            self.log("Library: set the library folder first (Library -> Set library folder…).", "warning")
+            return
+        info = self.library.info()
+        if not info["files"]:
+            self.log("Library: the index is empty, run Library -> Rescan library first.", "warning")
+            return
+        folder = filedialog.askdirectory(title="Folder to compare with the library",
+                                         initialdir=self.current_folder or None)
+        if not folder:
+            return
+        self.log(f"Report: comparing {folder} with the library ({info['files']} indexed files)…")
+        snapshot = self.library.snapshot()
+
+        def work(progress):
+            return library.analyze_folder(folder, snapshot, path, progress)
+
+        def done(report):
+            try:
+                out_dir = os.path.join(config_dir(), "reports")
+                os.makedirs(out_dir, exist_ok=True)
+                out = os.path.join(out_dir, time.strftime("library_report_%Y%m%d_%H%M%S.html"))
+                with open(out, "w", encoding="utf-8") as f:
+                    f.write(report_html.render(report))
+            except OSError as e:
+                self.log(f"Report: could not write the report: {e}", "error")
+                return
+            self.log(f"Report: {report.verdict}. {report.new} new, {report.in_library} in library, "
+                     f"{report.copies} extra copies. Saved to {out}")
+            try:
+                webbrowser.open(Path(out).as_uri())
+            except Exception as e:
+                self.log(f"Report: could not open the browser: {e}", "warning")
+
+        self._run_background("Report", work, done)
 
     def quit(self):
         if self.player is not None:

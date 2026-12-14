@@ -6,6 +6,7 @@ is read again and a network share is not touched.
 """
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -21,6 +22,10 @@ MEDIA_EXTENSIONS = IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
 # folders the tool creates itself: not counted as "subfolders" when a folder is checked for mixed content
 TOOL_DIRS = (fileops.OUTTAKES_DIRNAME, fileops.DELETE_DIRNAME, fileops.RAW_DIRNAME)
 ROOT_LABEL = "(this folder)"
+
+# folder or file name parts that mark a backup copy: of two identical new files the one that does
+# not look like a backup is kept as "new", the other one is the "extra copy"
+BACKUP_WORDS = {"backup", "bak", "copy", "kopie", "sicherung", "sicherheitskopie", "duplicate", "dup", "old", "alt"}
 
 Progress = Callable[[int, int], None]
 Cancel = Callable[[], bool]
@@ -39,6 +44,16 @@ def iter_media(folder: str, skip_dirs=(fileops.DELETE_DIRNAME,)) -> List[str]:
             if name.lower().endswith(MEDIA_EXTENSIONS):
                 found.append(os.path.join(root, name))
     return found
+
+
+def keep_rank(rel_path: str) -> Tuple[bool, int, str]:
+    """Sort key deciding which of several identical files counts as the original:
+    not named like a backup, then the shallowest path, then alphabetical."""
+    parts = rel_path.split(os.sep)
+    tokens = set()
+    for part in parts:
+        tokens.update(re.split(r"[^0-9a-zA-Z]+", part.lower()))
+    return (bool(tokens & BACKUP_WORDS), len(parts), rel_path.lower())
 
 
 def find_mixed_folders(folder: str) -> List[str]:
@@ -182,6 +197,13 @@ class DuplicateGroup:
 
 
 @dataclass
+class FileEntry:
+    path: str      # relative to the analysed folder
+    size: int
+    status: str    # "new", "copy" (extra copy inside the folder) or "lib" (already in the library)
+
+
+@dataclass
 class SubfolderStat:
     name: str
     files: int = 0
@@ -206,6 +228,7 @@ class FolderReport:
     unreadable: List[str] = field(default_factory=list)
     mixed_folders: List[str] = field(default_factory=list)
     subfolders: List[SubfolderStat] = field(default_factory=list)
+    files: List[FileEntry] = field(default_factory=list)   # every counted file, for the treemap
     first_time: float = 0.0
     last_time: float = 0.0
 
@@ -297,7 +320,7 @@ def analyze_folder(folder: str, library: Set[Tuple[int, str]], library_path: str
 
     stats: Dict[str, SubfolderStat] = {}
     seen_content = set()
-    for p in sorted(sizes):
+    for p in sorted(sizes, key=lambda q: keep_rank(os.path.relpath(q, folder))):
         rel = os.path.relpath(p, folder)
         top = rel.split(os.sep)[0] if os.sep in rel else ROOT_LABEL
         stat = stats.setdefault(top, SubfolderStat(top))
@@ -306,14 +329,17 @@ def analyze_folder(folder: str, library: Set[Tuple[int, str]], library_path: str
         stat.files += 1
         stat.size += size
         if key in library and p in hashes:
+            report.files.append(FileEntry(rel, size, "lib"))
             report.in_library += 1
             report.in_library_bytes += size
             stat.in_library += 1
         elif p in hashes and key in seen_content:
+            report.files.append(FileEntry(rel, size, "copy"))
             report.copies += 1
             report.copies_bytes += size
             stat.copies += 1
         else:
+            report.files.append(FileEntry(rel, size, "new"))
             report.new += 1
             report.new_bytes += size
             stat.new += 1

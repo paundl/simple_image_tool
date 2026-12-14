@@ -1,12 +1,15 @@
 """Visual HTML report of a library comparison. One self-contained file: opens in any browser
-and can be kept or shared; no scripts, no external resources."""
+and can be kept or shared; no external resources (a small inline script draws the treemap)."""
 import html
+import json
+import os
 import time
-from typing import List
+from typing import Dict, List
 
 from library import FolderReport, ROOT_LABEL
 
 MAX_GROUPS = 50
+MAX_TILES = 4000   # above this many files the treemap groups files per folder and status
 
 CSS = """
 :root{--bg:#f6f7fb;--card:#fff;--tx:#1d2233;--mt:#6a7088;--bd:#e3e6f0;--new:#2e9e5b;--copy:#e9a23b;--lib:#3b82d6;--bad:#d64545}
@@ -38,6 +41,11 @@ tr:last-child td{border-bottom:0}
 details{background:var(--card);border:1px solid var(--bd);border-radius:10px;margin:8px 0;padding:8px 14px;font-size:13px}
 summary{cursor:pointer;font-weight:600}
 details ul{margin:8px 0 2px;padding-left:18px;color:var(--mt);word-break:break-all}
+.modes{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.modes button{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--tx);cursor:pointer}
+.modes button.on{border:2px solid var(--lib);padding:3px 9px}
+#tm{display:block;background:var(--card);border:1px solid var(--bd);border-radius:12px}
+.info{min-height:44px;margin:10px 2px 0;font-size:14px}
 .foot{margin-top:30px;color:var(--mt);font-size:12px}
 """
 
@@ -62,6 +70,100 @@ def _seg(count: int, total: int, color: str) -> str:
 
 def _e(s) -> str:
     return html.escape(str(s))
+
+
+def build_tree(report: FolderReport) -> Dict:
+    """Nested folders for the treemap. Leaves are files [size, status] or, for big folders,
+    groups of files per folder and status."""
+    mixed = {m for m in report.mixed_folders}
+    grouped = len(report.files) > MAX_TILES
+    root: Dict = {"n": "", "c": []}
+    nodes = {"": root}
+
+    def folder(parts: List[str]) -> Dict:
+        key = os.sep.join(parts)
+        if key not in nodes:
+            parent = folder(parts[:-1])
+            node = {"n": parts[-1], "c": []}
+            if key in mixed:
+                node["m"] = 1
+            parent["c"].append(node)
+            nodes[key] = node
+        return nodes[key]
+
+    if "." in mixed:
+        root["m"] = 1
+    for f in report.files:
+        parts = f.path.split(os.sep)
+        parent = folder(parts[:-1]) if len(parts) > 1 else folder([ROOT_LABEL])
+        if grouped:
+            hit = next((c for c in parent["c"] if c.get("t") == f.status and "k" in c), None)
+            if hit is None:
+                hit = {"n": "", "s": 0, "t": f.status, "k": 0}
+                parent["c"].append(hit)
+            hit["s"] += max(f.size, 1)
+            hit["k"] += 1
+            hit["n"] = f"{hit['k']} files"
+        else:
+            parent["c"].append({"n": parts[-1], "s": max(f.size, 1), "t": f.status})
+    return root
+
+
+def _json(data) -> str:
+    """JSON that is safe inside a <script> element."""
+    return (json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
+            .replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
+TREEMAP_JS = r"""
+var COL={new:'#2e9e5b',copy:'#e9a23b',lib:'#3b82d6'},LAB={new:'new',copy:'extra copy inside the folder',lib:'already in the library'};
+var NS='http://www.w3.org/2000/svg',svg=document.getElementById('tm'),info=document.getElementById('info'),mode='all',W=960,H=520;
+function sum(n){if(n.c){if(n.tot===undefined){n.tot=n.c.reduce(function(s,c){return s+sum(c)},0)}return n.tot}return n.s}
+function cnt(n,o){o=o||{new:0,copy:0,lib:0,files:0,b:0};if(n.c){n.c.forEach(function(c){cnt(c,o)})}else{var k=n.k||1;o[n.t]+=k;o.files+=k;o.b+=n.s}return o}
+function mb(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?(b/1048576).toFixed(1)+' MB':(b/1024).toFixed(0)+' KB'}
+function el(t,a){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);svg.appendChild(e);return e}
+function squarify(items,x,y,w,h){var out=[],rest=items.slice().sort(function(a,b){return b.v-a.v}),tot=rest.reduce(function(s,i){return s+i.v},0);if(tot<=0)return out;var k=w*h/tot;rest.forEach(function(i){i.a=i.v*k});
+ function worst(r,s,side){var mx=Math.max.apply(null,r.map(function(i){return i.a})),mn=Math.min.apply(null,r.map(function(i){return i.a}));return Math.max(side*side*mx/(s*s),s*s/(side*side*mn))}
+ while(rest.length){var side=Math.min(w,h),row=[rest[0]],s=rest[0].a,i=1;
+  while(i<rest.length){var nr=row.concat(rest[i]),ns=s+rest[i].a;if(worst(nr,ns,side)<=worst(row,s,side)){row=nr;s=ns;i++}else break}
+  var t=s/side;
+  if(w>=h){var yy=y;row.forEach(function(it){var hh=it.a/t;out.push({n:it.n,x:x,y:yy,w:t,h:hh});yy+=hh});x+=t;w-=t}
+  else{var xx=x;row.forEach(function(it){var ww=it.a/t;out.push({n:it.n,x:xx,y:y,w:ww,h:t});xx+=ww});y+=t;h-=t}
+  rest=rest.slice(row.length)}
+ return out}
+function draw(n,x,y,w,h,path){
+ squarify(n.c.map(function(c){return{n:c,v:sum(c)}}),x,y,w,h).forEach(function(r){var c=r.n;
+  if(c.c){var hd=r.w>70&&r.h>40?18:0,pp=path+c.n+'/',o=cnt(c);
+   var f=el('rect',{x:r.x+.5,y:r.y+.5,width:Math.max(0,r.w-1),height:Math.max(0,r.h-1),rx:4,fill:'#eef0f7',stroke:c.m?'#d64545':'#c9cde0','stroke-width':c.m?2:1});
+   var msg=pp+'  -  '+o.files+' files, '+mb(o.b)+': '+o.new+' new, '+o.copy+' extra copies, '+o.lib+' already in library'+(c.m?'.  Mixed folder: clean it up before sorting.':'');
+   f.addEventListener('mouseenter',function(){info.textContent=msg});
+   if(hd){var t=el('text',{x:r.x+6,y:r.y+14,'font-size':12,'font-weight':600,fill:'#1d2233','pointer-events':'none'});t.textContent=c.n;
+    if(c.m){el('circle',{cx:r.x+r.w-12,cy:r.y+10,r:7,fill:'#d64545'});var b=el('text',{x:r.x+r.w-12,y:r.y+14,'font-size':11,'font-weight':700,'text-anchor':'middle',fill:'#fff','pointer-events':'none'});b.textContent='!'}}
+   draw(c,r.x+3,r.y+hd+3,r.w-6,r.h-hd-6,pp)
+  }else{var on=mode==='all'||mode===c.t,j=0.75+((c.s*7919)%100)/400;
+   var tile=el('rect',{x:r.x+.5,y:r.y+.5,width:Math.max(0,r.w-1),height:Math.max(0,r.h-1),fill:COL[c.t],'fill-opacity':on?j:0.12,stroke:'#fff','stroke-width':.8});
+   tile.addEventListener('mouseenter',function(){info.textContent=path+c.n+'  -  '+(c.k?c.k+' files, ':'')+mb(c.s)+', '+LAB[c.t]})}})}
+function render(){while(svg.firstChild)svg.removeChild(svg.firstChild);draw(DATA,0,0,W,H,'')}
+document.getElementById('modes').addEventListener('click',function(e){var m=e.target.getAttribute('data-m');if(!m)return;mode=m;
+ this.querySelectorAll('button').forEach(function(b){b.className=b.getAttribute('data-m')===m?'on':''});render()});
+render();
+"""
+
+
+def treemap_section(report: FolderReport) -> str:
+    if not report.files:
+        return ""
+    grouped = len(report.files) > MAX_TILES
+    note = (f"<p class='sub'>Large folder: files are grouped per folder and status "
+            f"({len(report.files)} files).</p>" if grouped else "")
+    return ("<h3>Treemap</h3>"
+            "<div id='modes' class='modes'><span class='sub'>Highlight</span>"
+            "<button data-m='all' class='on'>Everything</button><button data-m='new'>New only</button>"
+            "<button data-m='copy'>Extra copies only</button><button data-m='lib'>Already in library only</button></div>"
+            "<svg id='tm' viewBox='0 0 960 520' width='100%' role='img' "
+            "aria-label='Treemap: every folder is a tile, every file a sub-tile coloured by status'></svg>"
+            f"<div id='info' class='info'>Hover a tile or a folder title. The area of a tile is the file size.</div>{note}"
+            f"<script>var DATA={_json(build_tree(report))};{TREEMAP_JS}</script>")
 
 
 def render(report: FolderReport) -> str:
@@ -144,5 +246,5 @@ def render(report: FolderReport) -> str:
             f"<div class='verdict'>{_e(r.verdict)}</div>"
             f"<div class='bar'>{bar}</div><div class='legend'>{legend}</div>"
             f"<div class='cards'>{card_html}</div>"
-            f"<h3>Per subfolder</h3>{table}{mixed_html}{dup_html}"
+            f"{treemap_section(r)}<h3>Per subfolder</h3>{table}{mixed_html}{dup_html}"
             f"<p class='foot'>{foot}</p></main></body></html>")

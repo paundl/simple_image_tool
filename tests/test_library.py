@@ -167,7 +167,8 @@ def test_html_report_shows_the_findings_and_escapes(lib, tmp_path):
     write(str(folder / "x<script>" / "n2.jpg"), b"NEW1")
     report = library.analyze_folder(str(folder), index.snapshot(), str(root))
     page = report_html.render(report)
-    assert "<script>" not in page and "&lt;script&gt;" in page
+    assert "x<script>" not in page and "&lt;script&gt;" in page   # names are escaped, also inside the treemap data
+    assert "\\u003cscript\\u003e" in page
     assert "Library report" in page and report.verdict in page
     assert "Per subfolder" in page and "Identical files inside the folder" in page
     assert report_html.human_size(1536) == "1.5 KB"
@@ -179,3 +180,56 @@ def test_settings_roundtrip(tmp_path):
     s.library_path = "/mnt/share/photos"
     s.save()
     assert library.Settings(s.path).library_path == "/mnt/share/photos"
+
+
+def test_every_file_is_in_the_treemap_data(lib, tmp_path):
+    root, index = lib
+    folder = tmp_path / "import"
+    write(str(folder / "a_copy.jpg"), b"AAAA")
+    write(str(folder / "trip" / "n1.jpg"), b"NEW1")
+    write(str(folder / "trip" / "n1_backup.jpg"), b"NEW1")
+    report = library.analyze_folder(str(folder), index.snapshot(), str(root))
+    assert sorted((f.path, f.status) for f in report.files) == [
+        ("a_copy.jpg", "lib"), (os.path.join("trip", "n1.jpg"), "new"),
+        (os.path.join("trip", "n1_backup.jpg"), "copy")]
+    tree = report_html.build_tree(report)
+    names = {c["n"] for c in tree["c"]}
+    assert names == {library.ROOT_LABEL, "trip"}
+    trip = next(c for c in tree["c"] if c["n"] == "trip")
+    assert sorted(c["t"] for c in trip["c"]) == ["copy", "new"]
+
+
+def test_treemap_groups_files_of_big_folders(lib, tmp_path, monkeypatch):
+    root, index = lib
+    monkeypatch.setattr(report_html, "MAX_TILES", 3)
+    folder = tmp_path / "import"
+    for i in range(6):
+        write(str(folder / "big" / f"n{i}.jpg"), f"unique-{i}".encode() * (i + 1))
+    report = library.analyze_folder(str(folder), index.snapshot(), str(root))
+    leaves = next(c for c in report_html.build_tree(report)["c"] if c["n"] == "big")["c"]
+    assert len(leaves) == 1 and leaves[0]["k"] == 6 and leaves[0]["t"] == "new"
+
+
+def test_mixed_folder_is_marked_in_the_treemap(lib, tmp_path):
+    root, index = lib
+    folder = tmp_path / "import"
+    write(str(folder / "mixed" / "a.jpg"), b"one")
+    write(str(folder / "mixed" / "inner" / "b.jpg"), b"two2")
+    report = library.analyze_folder(str(folder), index.snapshot(), str(root))
+    tree = report_html.build_tree(report)
+    assert next(c for c in tree["c"] if c["n"] == "mixed").get("m") == 1
+
+
+def test_backup_folder_holds_the_extra_copies(lib, tmp_path):
+    root, index = lib
+    folder = tmp_path / "import"
+    write(str(folder / "Backup" / "n1.jpg"), b"NEW1")   # sorts first alphabetically, but looks like a backup
+    write(str(folder / "Split" / "n1.jpg"), b"NEW1")
+    write(str(folder / "Split" / "n2_copy.jpg"), b"NEW22")
+    write(str(folder / "Split" / "n2.jpg"), b"NEW22")
+    report = library.analyze_folder(str(folder), index.snapshot(), str(root))
+    status = {f.path: f.status for f in report.files}
+    assert status[os.path.join("Backup", "n1.jpg")] == "copy"
+    assert status[os.path.join("Split", "n1.jpg")] == "new"
+    assert status[os.path.join("Split", "n2_copy.jpg")] == "copy"
+    assert status[os.path.join("Split", "n2.jpg")] == "new"
